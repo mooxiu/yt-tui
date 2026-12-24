@@ -16,6 +16,7 @@ import (
 // mprisBackend launches a player and tracks position via D-Bus MPRIS2.
 type mprisBackend struct {
 	pauseControl
+	processes
 	driver Driver
 	conn   *dbus.Conn
 
@@ -95,11 +96,13 @@ func (b *mprisBackend) exec(videoID string, args []string, startAt time.Duration
 	b.curCmd = cmd
 	b.curVideoID = videoID
 	b.mu.Unlock()
+	b.processes.add(sess, cmd.Process.Pid)
 
 	go b.pollSession(sess, cmd.Process.Pid)
 	b.pauseControl.set(socketDir, sess)
 	go func() {
 		waitErr := cmd.Wait()
+		b.processes.remove(sess)
 		cleanupPauseControl(socketDir)
 		sess.finishWith(waitErr, console.tail())
 		console.close()
@@ -124,14 +127,16 @@ func (b *mprisBackend) Active() (ActivePlayback, bool) {
 	if b.curVideoID == "" || b.curCmd == nil || b.curCmd.Process == nil {
 		return ActivePlayback{}, false
 	}
+	var pos time.Duration
 	if b.curSess != nil {
+		pos, _ = b.curSess.Position()
 		select {
 		case <-b.curSess.Done():
 			return ActivePlayback{}, false // player process already exited
 		default:
 		}
 	}
-	return ActivePlayback{VideoID: b.curVideoID, PID: b.curCmd.Process.Pid}, true
+	return ActivePlayback{VideoID: b.curVideoID, PID: b.curCmd.Process.Pid, Position: pos}, true
 }
 
 func (b *mprisBackend) pollSession(sess *Session, pid int) {
@@ -222,12 +227,11 @@ func (b *mprisBackend) queryPosition(busName string) (time.Duration, bool) {
 }
 
 // Close tears down the backend on app exit. It deliberately does NOT kill the
-// running player process: playback is meant to survive the TUI quitting, so the
-// user can keep watching after closing yt-tui. We only stop the current
+// running player process: that is Stop's job, and with close_player_on_quit off
+// playback is meant to survive the TUI quitting. We only stop the current
 // session's poll goroutine (position tracking is meaningless once we're gone)
 // and release the D-Bus connection. The per-launch cmd.Wait() reaper goroutine
-// in exec is left to outlive us — in single-binary mode it dies with the
-// process; the surviving player is intentional, not a leak.
+// in exec is left to outlive us — in single-binary mode it dies with the process.
 func (b *mprisBackend) Close() {
 	b.mu.Lock()
 	sess := b.curSess

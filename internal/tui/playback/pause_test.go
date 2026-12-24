@@ -22,6 +22,7 @@ func (p *pausePlayer) LaunchAudio(string, string, string, time.Duration) (*playe
 	return nil, nil
 }
 func (p *pausePlayer) Active() (player.ActivePlayback, bool) { return player.ActivePlayback{}, false }
+func (p *pausePlayer) Stop()                                 {}
 func (p *pausePlayer) Close()                                {}
 func (p *pausePlayer) TogglePause() error                    { p.calls++; return p.err }
 

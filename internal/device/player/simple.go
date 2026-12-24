@@ -11,6 +11,7 @@ import (
 
 type simpleBackend struct {
 	pauseControl
+	processes
 	driver Driver
 }
 
@@ -49,8 +50,10 @@ func (s *simpleBackend) exec(args []string) (*Session, error) {
 	sess := newSession(0)
 	sess.setPosition(0, false) // simple backend has no position tracking
 	s.pauseControl.set(socketDir, sess)
+	s.processes.add(sess, cmd.Process.Pid)
 	go func() {
 		waitErr := cmd.Wait()
+		s.processes.remove(sess)
 		cleanupPauseControl(socketDir)
 		sess.finishWith(waitErr, console.tail())
 		console.close()
@@ -71,8 +74,7 @@ func (s *simpleBackend) LaunchAudio(_, source, title string, startAt time.Durati
 // to hand off to.
 func (s *simpleBackend) Active() (ActivePlayback, bool) { return ActivePlayback{}, false }
 
-// Close is a no-op: the simple backend intentionally lets the player process
-// survive the TUI quitting so the user can keep watching. The per-launch
-// cmd.Wait() reaper goroutine in exec dies with the process in single-binary
-// mode. The surviving player is by design, not a leak.
+// Close is a no-op: there is nothing to release. Ending playback is Stop's job;
+// with close_player_on_quit off the player is meant to survive the TUI quitting.
+// The per-launch cmd.Wait() reaper goroutine in exec dies with the process.
 func (s *simpleBackend) Close() {}

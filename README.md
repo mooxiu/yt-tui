@@ -368,6 +368,7 @@ thumbnails_per_channel     = 30
 # ── Client / TUI ─────────────────────────────────────────────────────
 player           = "mpv"
 player_backend   = "mpris"         # "mpris" (resume tracking) | "simple"
+close_player_on_quit = true        # false = playback carries on after yt-tui exits
 hint_mode        = "full"          # "full" | "minimal" | "none"
 duration_format  = "hh:mm:ss"
 date_format      = "dd/mm/yyyy"     # dd/mm/yyyy | mm/dd/yyyy | yyyy-mm-dd | dd-mm-yyyy
@@ -413,6 +414,7 @@ local = ["num", "title", "channel", "size", "date"]
 | `browser` | string | `vivaldi+gnomekeyring` | Passed to `yt-dlp --cookies-from-browser`; any value it accepts |
 | `player` | string | `mpv` | Player binary; falls back through mpv/vlc/cvlc/ffplay |
 | `player_backend` | string | `mpris` | `mpris` tracks position via D-Bus; `simple` just spawns the player |
+| `close_player_on_quit` | bool | `true` | Stop the player yt-tui launched when yt-tui exits; `false` lets it keep playing |
 | `max_concurrent_downloads` | int | `3` | Parallel yt-dlp processes |
 | `audio_format` | string | `mp3` | Audio download container |
 | `sponsorblock` | bool | `true` | Remove SponsorBlock segments on download |

@@ -338,8 +338,11 @@ official API key required.
 
 ### `device/player`
 
-`Backend` interface: `Launch`, `LaunchAudio`, `Close`, each returning a
-`*Session` that tracks playback lifecycle and position. Two implementations:
+`Backend` interface: `Launch` and `LaunchAudio` return a `*Session` that tracks
+playback lifecycle and position; `Stop` ends the players it launched. On quit the
+client calls `Stop` and saves the position, or, with `close_player_on_quit = false`,
+leaves the player running and hands it to a detached position tracker. Two
+implementations:
 
 - **`mpris`** — launches the player, then polls D-Bus for the MPRIS2 `Position`
   property (resolving the bus name by PID to avoid conflicts). On stop it writes

@@ -59,6 +59,7 @@ func (p *fakePlayer) LaunchAudio(id, source, _ string, startAt time.Duration) (*
 	return p.sess, p.err
 }
 func (p *fakePlayer) Active() (player.ActivePlayback, bool) { return player.ActivePlayback{}, false }
+func (p *fakePlayer) Stop()                                 {}
 func (p *fakePlayer) Close()                                {}
 
 func TestUpdate_IgnoresUnknownMsg(t *testing.T) {

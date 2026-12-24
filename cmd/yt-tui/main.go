@@ -61,6 +61,9 @@ const (
 	// trackerMaxLifetime caps how long a detached tracker can run, so a wedged
 	// player process can't keep it alive indefinitely.
 	trackerMaxLifetime = 12 * time.Hour
+	// saveOnQuitTimeout bounds the final position save, so an unreachable daemon
+	// can't hang the exit.
+	saveOnQuitTimeout = 3 * time.Second
 )
 
 func run() error {
@@ -115,8 +118,9 @@ func run() error {
 	return runTUI(backend, media, cfg, pl, issues, *connectAddr, *configPath)
 }
 
-// runTUI runs the Bubble Tea program to completion, then hands a still-playing
-// video off to the background position tracker.
+// runTUI runs the Bubble Tea program to completion, then stops a still-playing
+// video or hands it off to the background position tracker, per
+// close_player_on_quit.
 func runTUI(backend api.Backend, media api.MediaProvider, cfg *config.Config, pl player.Backend, issues []config.ConfigIssue, connectAddr, configPath string) error {
 	// Bubble Tea v2 pushes the Kitty keyboard protocol onto the terminal's
 	// stack (key disambiguation) on capable terminals like WezTerm. If teardown
@@ -137,12 +141,66 @@ func runTUI(backend api.Backend, media api.MediaProvider, cfg *config.Config, pl
 	root := app.New(appCtx, backend, media, cfg, pl, issues, playback.YtdlpInfo{}).
 		WithStartupDiagnostics(startupDiagnosticsCmd(appCtx, backend))
 	p := tea.NewProgram(root)
-	if _, err := p.Run(); err != nil {
-		return fmt.Errorf("run: %w", err)
+	if cfg.ClosePlayerOnQuit {
+		// Closing the terminal window sends SIGHUP, which Bubble Tea leaves at its
+		// default of killing us outright — the player would be left running.
+		defer quitOnHangup(p)()
 	}
+	_, runErr := p.Run()
 
-	handoffToTracker(pl, cfg, connectAddr, configPath)
+	// Also after a failed run: an interrupted TUI must not leave a player behind.
+	if cfg.ClosePlayerOnQuit {
+		stopPlayback(pl, backend)
+	} else if runErr == nil {
+		handoffToTracker(pl, cfg, connectAddr, configPath)
+	}
+	if runErr != nil {
+		return fmt.Errorf("run: %w", runErr)
+	}
 	return nil
+}
+
+// quitOnHangup makes SIGHUP quit the program in an orderly way. The returned func
+// stops listening.
+func quitOnHangup(p *tea.Program) func() {
+	hup := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() {
+		select {
+		case <-hup:
+			p.Quit()
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(hup)
+		close(done)
+	}
+}
+
+// stopPlayback stops the players this app launched, then saves where the current
+// video was so the next open resumes there. The TUI's own save on player exit
+// can't do it: the event loop that would run it is already gone.
+func stopPlayback(pl player.Backend, backend positionSaver) {
+	if pl == nil {
+		return
+	}
+	info, ok := pl.Active()
+	pl.Stop()
+	if !ok || info.Position <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), saveOnQuitTimeout)
+	defer cancel()
+	if err := backend.SaveVideoPosition(ctx, info.VideoID, info.Position.Milliseconds()); err != nil {
+		debug.Log("stopPlayback: save %s: %v", info.VideoID, err)
+	}
+}
+
+// positionSaver is the slice of api.Backend stopPlayback needs.
+type positionSaver interface {
+	SaveVideoPosition(ctx context.Context, videoID string, ms int64) error
 }
 
 func startupDiagnosticsCmd(ctx context.Context, backend api.StatusBackend) tea.Cmd {
@@ -195,7 +253,8 @@ func maybeStartPrewarm(ctx context.Context, backend api.Backend, media api.Media
 }
 
 // handoffToTracker hands a still-playing video to a detached position tracker
-// after the TUI exits. The player process survives quitting (intentional), and
+// after the TUI exits, when close_player_on_quit is off. The player process then
+// survives quitting (intentional), and
 // the deferred pl.Close()/closeBackend() only stop *our* polling and release the
 // DB handle — they don't kill the player. Remote mode is skipped: the player is
 // client-side but the DB lives on the daemon, so a local tracker has nothing to

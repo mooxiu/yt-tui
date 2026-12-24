@@ -110,14 +110,17 @@ type ClientConfig struct {
 	// the local config on connect (remote mode only). Empty means keep the local
 	// config as-is. Machine-local (which profile *this* client wants), so it is
 	// never carried in an exported profile. See internal/tui/app.LoadProfileOnConnect.
-	LoadProfile    string  `toml:"load_profile,omitempty"`
-	Player         string  `toml:"player"`
-	PlayerBackend  string  `toml:"player_backend"`
-	Theme          string  `toml:"theme,omitempty"`
-	Panels         []Panel `toml:"panels"`          // ordered, data-driven tab bar; empty falls back to DefaultPanels
-	HintMode       string  `toml:"hint_mode"`       // "full" | "minimal" | "none"
-	DurationFormat string  `toml:"duration_format"` // see render.DurFmt constants
-	DateFormat     string  `toml:"date_format"`     // see render.DateFmt constants
+	LoadProfile   string `toml:"load_profile,omitempty"`
+	Player        string `toml:"player"`
+	PlayerBackend string `toml:"player_backend"`
+	// ClosePlayerOnQuit stops the players yt-tui launched when the TUI exits. Off,
+	// playback carries on and a background tracker keeps its resume position current.
+	ClosePlayerOnQuit bool    `toml:"close_player_on_quit"`
+	Theme             string  `toml:"theme,omitempty"`
+	Panels            []Panel `toml:"panels"`          // ordered, data-driven tab bar; empty falls back to DefaultPanels
+	HintMode          string  `toml:"hint_mode"`       // "full" | "minimal" | "none"
+	DurationFormat    string  `toml:"duration_format"` // see render.DurFmt constants
+	DateFormat        string  `toml:"date_format"`     // see render.DateFmt constants
 	// TranscriptWidth sizes the transcript popup: an absolute column count ("80")
 	// or a percentage of the terminal width ("50%"). Defaults to "50%".
 	TranscriptWidth string `toml:"transcript_width"`
@@ -242,8 +245,9 @@ func defaultConfig() *Config {
 			SubtitleLangs:               []string{"en"},
 		},
 		ClientConfig: ClientConfig{
-			Player:        "mpv",
-			PlayerBackend: "mpris",
+			Player:            "mpv",
+			PlayerBackend:     "mpris",
+			ClosePlayerOnQuit: true,
 			// Copy so a config file's [[panels]] decoding (which reuses the slice's
 			// backing array) can't mutate the shared DefaultPanels package var.
 			Panels:                 append([]Panel(nil), DefaultPanels...),

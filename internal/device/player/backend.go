@@ -16,13 +16,18 @@ type Backend interface {
 	// after the TUI exits (ok=false for backends without position tracking, or
 	// when nothing is playing).
 	Active() (ActivePlayback, bool)
-	// Close stops any active playback. Safe to call when idle.
+	// Stop terminates every player this backend launched and waits briefly for
+	// them to exit. Safe to call when idle.
+	Stop()
+	// Close releases the backend's own resources. It leaves a running player
+	// alone; call Stop first to end playback too.
 	Close()
 }
 
-// ActivePlayback identifies a running playback for hand-off to the background
-// position tracker.
+// ActivePlayback describes a running playback when the app quits: enough to save
+// its position, or to hand it off to the background position tracker.
 type ActivePlayback struct {
-	VideoID string
-	PID     int
+	VideoID  string
+	PID      int
+	Position time.Duration // last observed playback position
 }
