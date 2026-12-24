@@ -28,8 +28,12 @@ func (t Search) View() tea.View {
 }
 
 func (t Search) viewDrillDown(prompt string, _ int) string {
-	header := drillSubHeader(t.drill.ch.Name, t.width, "")
-	if t.drill.loading {
+	suffix := ""
+	if t.drill.load == srcRefreshing {
+		suffix = t.spinnerFrame + " loading more…"
+	}
+	header := drillSubHeader(t.drill.ch.Name, t.width, suffix)
+	if t.drill.load == srcLoading {
 		return lipgloss.JoinVertical(lipgloss.Left, prompt, header, t.spinnerFrame+" Loading…")
 	}
 	if len(t.drill.videos) == 0 {

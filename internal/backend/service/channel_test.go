@@ -590,8 +590,8 @@ func (p pagedSource) ChannelVideosStream(_ context.Context, _, _ string, onPage 
 }
 
 // TestChannelServiceChannelVideosPersistsEachPage asserts a crawl saves each page
-// as it arrives (so a drilled-in list sees videos before the full pull finishes),
-// then re-persists the merged result — i.e. more saves than pages, page-by-page.
+// as it arrives (so a drilled-in list sees videos before the full pull finishes)
+// and writes nothing twice.
 func TestChannelServiceChannelVideosPersistsEachPage(t *testing.T) {
 	src := pagedSource{pages: [][]domain.Video{
 		{{ID: "a"}, {ID: "b"}},
@@ -605,15 +605,38 @@ func TestChannelServiceChannelVideosPersistsEachPage(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("returned %d videos, want 3", len(got))
 	}
-	// One save per page (incremental) plus a final authoritative merged save.
-	if len(repo.savedPages) != 3 {
-		t.Fatalf("SaveChannelVideos called %d times, want 3 (2 pages + final)", len(repo.savedPages))
+	if !reflect.DeepEqual(repo.savedPages, src.pages) {
+		t.Errorf("saved %v, want exactly the fetched pages %v", repo.savedPages, src.pages)
 	}
-	if len(repo.savedPages[0]) != 2 || len(repo.savedPages[1]) != 1 {
-		t.Errorf("incremental saves were not page-sized: got %d then %d, want 2 then 1",
-			len(repo.savedPages[0]), len(repo.savedPages[1]))
+}
+
+// TestChannelServiceChannelVideosRetriesFailedPages: pages whose incremental save
+// failed are saved again at the end, so a transient write error loses nothing.
+func TestChannelServiceChannelVideosRetriesFailedPages(t *testing.T) {
+	src := pagedSource{pages: [][]domain.Video{{{ID: "a"}}, {{ID: "b"}}}}
+	repo := &fakeChannelRepo{saveVidErr: errors.New("busy")}
+	if _, err := NewChannelService(repo, src).ChannelVideos(context.Background(), "url", "c1"); err != nil {
+		t.Fatalf("ChannelVideos: %v", err)
 	}
-	if len(repo.savedPages[2]) != 3 {
-		t.Errorf("final merged save had %d videos, want 3", len(repo.savedPages[2]))
+	want := []domain.Video{{ID: "a"}, {ID: "b"}}
+	if n := len(repo.savedPages); n != 3 || !reflect.DeepEqual(repo.savedPages[2], want) {
+		t.Errorf("saves = %v, want both pages and then %v", repo.savedPages, want)
+	}
+}
+
+// TestChannelServiceLatestNWritesOnlyFetched: refreshing a channel returns the
+// merged list but must not rewrite what was already cached.
+func TestChannelServiceLatestNWritesOnlyFetched(t *testing.T) {
+	fresh := []domain.Video{{ID: "new", UploadDate: "20260102"}}
+	repo := &fakeChannelRepo{cached: []domain.Video{{ID: "old1"}, {ID: "old2"}}}
+	got, err := NewChannelService(repo, fakeChannelSource{videos: fresh}).ChannelLatestN(context.Background(), "url", "c1", 3)
+	if err != nil {
+		t.Fatalf("ChannelLatestN: %v", err)
+	}
+	if len(got) != 3 {
+		t.Errorf("returned %d videos, want 3 (merged with the cache)", len(got))
+	}
+	if !reflect.DeepEqual(repo.savedPages, [][]domain.Video{fresh}) {
+		t.Errorf("saved %v, want only %v", repo.savedPages, fresh)
 	}
 }

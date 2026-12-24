@@ -6,7 +6,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/EugeneShtoka/yt-tui/internal/domain"
 	tuipkg "github.com/EugeneShtoka/yt-tui/internal/tui"
 )
 
@@ -28,16 +27,6 @@ func (t Search) srchCmd(query string) tea.Cmd {
 			return srchResultMsg{TabTarget: tuipkg.TabTarget{Tab: tuipkg.TabSearch}, query: query, err: err}
 		}
 		return srchResultMsg{TabTarget: tuipkg.TabTarget{Tab: tuipkg.TabSearch}, query: query, channels: channels, videos: videos}
-	}
-}
-
-func (t Search) srchChannelVideosCmd(ch domain.Channel) tea.Cmd {
-	return func() tea.Msg {
-		videos, err := t.backend.ChannelVideos(t.ctx, ch.URL, ch.ID)
-		if err != nil {
-			return srchChannelVideosMsg{TabTarget: tuipkg.TabTarget{Tab: tuipkg.TabSearch}, channelID: ch.ID, err: err}
-		}
-		return srchChannelVideosMsg{TabTarget: tuipkg.TabTarget{Tab: tuipkg.TabSearch}, channelID: ch.ID, videos: videos}
 	}
 }
 

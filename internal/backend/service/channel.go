@@ -207,11 +207,13 @@ func (s *ChannelService) ChannelVideos(ctx context.Context, channelURL, channelI
 	// visible (a drilled-in TUI polls GetChannelVideos) before the full pull
 	// finishes. SaveChannelVideos upserts additively, so per-page saves
 	// accumulate. A per-page save error is logged, not fatal: a transient write
-	// failure must not abort a multi-minute crawl, and the authoritative save
-	// below re-persists the merged result.
+	// failure must not abort a multi-minute crawl, and the pages it lost are
+	// saved again below.
+	var unsaved []domain.Video
 	onPage := func(page []domain.Video) error {
 		if err := s.repo.SaveChannelVideos(ctx, channelID, page); err != nil {
 			debug.Log("ChannelService.ChannelVideos: incremental save: %v", err)
+			unsaved = append(unsaved, page...)
 		}
 		return nil
 	}
@@ -221,7 +223,7 @@ func (s *ChannelService) ChannelVideos(ctx context.Context, channelURL, channelI
 	}
 	// markComplete=true: a drill-in streams the whole catalog to completion, so
 	// record it as fully crawled (backfill then only latest-N's it afterward).
-	merged, err := s.mergeAndPersist(ctx, channelID, fresh, true)
+	merged, err := s.mergeAndPersist(ctx, channelID, fresh, unsaved, true)
 	if err != nil {
 		return nil, fmt.Errorf("ChannelVideos: %w", err)
 	}
@@ -239,7 +241,7 @@ func (s *ChannelService) ChannelLatestN(ctx context.Context, channelURL, channel
 	}
 	// markComplete=false: latest-N is a partial refresh, so it must not clear the
 	// fetch offset that tracks how far the back-catalog crawl has progressed.
-	merged, err := s.mergeAndPersist(ctx, channelID, fresh, false)
+	merged, err := s.mergeAndPersist(ctx, channelID, fresh, fresh, false)
 	if err != nil {
 		return nil, fmt.Errorf("ChannelLatestN: %w", err)
 	}
@@ -247,20 +249,24 @@ func (s *ChannelService) ChannelLatestN(ctx context.Context, channelURL, channel
 }
 
 // mergeAndPersist folds freshly-fetched videos into the channel's cached list,
-// sorts newest-first, persists the merged result, and stamps the refresh and
-// activity times. When markComplete is set it also records that the whole
+// sorts newest-first, persists unsaved — the part of fresh not in the DB yet —
+// and stamps the refresh and activity times. Only that part is written: the DB
+// has a single connection, and rewriting a large channel's whole list for a few
+// new videos blocks every other read for seconds. When markComplete is set it also records that the whole
 // back-catalog was crawled. Persist/stamp failures are logged, not fatal — the
 // merged slice is already the return value and a transient write must not fail a
 // fetch. Shared by ChannelVideos and ChannelLatestN (M-7).
-func (s *ChannelService) mergeAndPersist(ctx context.Context, channelID string, fresh []domain.Video, markComplete bool) ([]domain.Video, error) {
+func (s *ChannelService) mergeAndPersist(ctx context.Context, channelID string, fresh, unsaved []domain.Video, markComplete bool) ([]domain.Video, error) {
 	cached, err := s.repo.GetChannelVideos(ctx, channelID)
 	if err != nil {
 		return nil, fmt.Errorf("cached: %w", err)
 	}
 	merged := feed.MergeVideos(cached, fresh)
 	feed.SortVideos(merged, feed.SortDate)
-	if err := s.repo.SaveChannelVideos(ctx, channelID, merged); err != nil {
-		debug.Log("ChannelService.mergeAndPersist: save %s: %v", channelID, err)
+	if len(unsaved) > 0 {
+		if err := s.repo.SaveChannelVideos(ctx, channelID, unsaved); err != nil {
+			debug.Log("ChannelService.mergeAndPersist: save %s: %v", channelID, err)
+		}
 	}
 	if err := s.repo.TouchChannelVideosRefreshed(ctx, channelID); err != nil {
 		debug.Log("ChannelService.mergeAndPersist: touch %s: %v", channelID, err)

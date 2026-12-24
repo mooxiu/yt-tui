@@ -14,7 +14,8 @@ import (
 
 // DB wraps a SQLite connection for all yt-tui persistence.
 type DB struct {
-	sql *sql.DB
+	sql    *sql.DB
+	latest latestCache
 }
 
 // withTx runs fn inside a transaction, centralizing the BeginTx → defer Rollback

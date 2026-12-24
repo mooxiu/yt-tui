@@ -384,36 +384,6 @@ func (d *DB) GetAllChannelVideos(ctx context.Context, channelIDs []string) ([]do
 	return out, nil
 }
 
-// GetChannelLatestAll returns the most recent video per channel derived from channel_videos.
-// Same-day uploads are broken deterministically by video id (descending) — a bare
-// MAX()+GROUP BY self-join lets SQLite pick an arbitrary row on ties, which made
-// channel ordering flicker between refreshes.
-func (d *DB) GetChannelLatestAll(ctx context.Context) (map[string]domain.Video, error) {
-	out, err := queryMap(ctx, d.sql, `
-		WITH ranked AS (
-			SELECT cv.channel_id AS ch_id, v.id, v.title, v.channel, v.channel_id,
-			       v.duration, v.view_count, v.upload_date, v.url,
-			       ROW_NUMBER() OVER (
-			           PARTITION BY cv.channel_id ORDER BY v.upload_date DESC, v.id DESC
-			       ) AS rn
-			FROM channel_videos cv
-			JOIN videos v ON v.id = cv.video_id
-		)
-		SELECT ch_id, id, title, COALESCE(channel,''), COALESCE(channel_id,''),
-		       COALESCE(duration,0), COALESCE(view_count,0),
-		       COALESCE(upload_date,''), COALESCE(url,'')
-		FROM ranked WHERE rn = 1
-	`, func(rows *sql.Rows) (string, domain.Video, error) {
-		var chID string
-		v, err := scanVideo(rows, &chID)
-		return chID, v, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("GetChannelLatestAll: %w", err)
-	}
-	return out, nil
-}
-
 // ChannelHideStats returns count of hidden videos and played videos for a channel.
 func (d *DB) ChannelHideStats(ctx context.Context, channelID string) (hidden, played int, err error) {
 	if err = d.sql.QueryRowContext(ctx, `

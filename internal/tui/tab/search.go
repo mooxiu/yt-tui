@@ -22,12 +22,6 @@ type srchResultMsg struct {
 	err      error
 	cached   bool
 }
-type srchChannelVideosMsg struct {
-	tuipkg.TabTarget
-	channelID string
-	videos    []domain.Video
-	err       error
-}
 type srchRecentLoadedMsg struct {
 	tuipkg.TabTarget
 	queries []string
@@ -54,41 +48,6 @@ func (r *recentSearches) syncViewport(c, pageH int) {
 }
 func (r *recentSearches) window(pageH int) (start, end int) {
 	return r.listCursor.window(len(r.queries), pageH)
-}
-
-// ── drill sub-model ───────────────────────────────────────────────────────────
-
-type drillState struct {
-	ch      *domain.Channel
-	videos  []domain.Video
-	loading bool
-	nav     videotable.TableNav
-	cols    []videotable.ColumnDef[videotable.VideoData]
-}
-
-func newDrillState(circular bool) drillState {
-	cols := videotable.StandardVideoColumns()
-	return drillState{
-		nav:  videotable.NewTableNav(cols, circular, 5),
-		cols: cols,
-	}
-}
-
-func (d *drillState) resize(w, h int) {
-	d.nav.Resize(w, h)
-}
-
-func (d *drillState) setVideos(videos []domain.Video, aux videotable.AuxData) {
-	d.videos = videos
-	videotable.SetVideoRows(&d.nav, videos, aux, d.cols)
-}
-
-func (d *drillState) currentVideo() (domain.Video, bool) {
-	idx := d.nav.Index()
-	if idx >= 0 && idx < len(d.videos) {
-		return d.videos[idx], true
-	}
-	return domain.Video{}, false
 }
 
 // ── Search model ─────────────────────────────────────────────────────────────
@@ -118,7 +77,8 @@ type Search struct {
 
 	aux videotable.AuxData
 
-	drill drillState
+	drill   drillState
+	crawled map[string]bool // channels whose full catalog was pulled this session; Update goroutine only
 
 	chNav    videotable.TableNav
 	chCols   []videotable.ColumnDef[domain.Channel]
@@ -164,6 +124,7 @@ func NewSearch(ctx context.Context, backend searchBackend, keys keymap.KeyMap, c
 		chNav:    videotable.NewTableNav(chCols, circular, 3),
 		vidNav:   videotable.NewTableNav(vidCols, circular, 3),
 		drill:    newDrillState(circular),
+		crawled:  make(map[string]bool),
 		chCols:   chCols,
 		vidCols:  vidCols,
 		recent:   recentSearches{listCursor: listCursor{circular: circular}},
@@ -188,7 +149,7 @@ func (t Search) SelectedVideo() (domain.Video, bool) {
 	}
 	return domain.Video{}, false
 }
-func (t Search) Loading() bool { return t.loading || t.drill.loading }
+func (t Search) Loading() bool { return t.loading || t.drill.load.inFlight() }
 
 // WithListBorderDimmed fades the visible list frame while a focused info panel
 // sits over it (satisfies the app.listDimmable seam). All three navs are set;
@@ -272,6 +233,13 @@ func (t Search) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case srchChannelVideosMsg:
 		return t.onChannelVideos(m)
+
+	case tuipkg.PollTickMsg:
+		// The background crawl saves page by page; show what it has so far.
+		if t.drill.ch != nil && t.drill.load == srcRefreshing {
+			return t, t.drillReadCmd(drillPolled)
+		}
+		return t, nil
 
 	case tea.KeyPressMsg:
 		return t.routeKey(m)
@@ -363,23 +331,9 @@ func (t Search) onSearchResult(m srchResultMsg) (tea.Model, tea.Cmd) {
 	t.chNav.GotoRow(0)
 	t.setVidNavRows()
 	t.vidNav.GotoRow(0)
-	t.drill.ch = nil
-	t.drill.videos = nil
+	t.drill.close()
 	t.onVideos = len(t.channels) == 0
 	return t, func() tea.Msg { return tuipkg.HistoryChangedMsg{} }
-}
-
-func (t Search) onChannelVideos(m srchChannelVideosMsg) (tea.Model, tea.Cmd) {
-	if t.drill.ch == nil || t.drill.ch.ID != m.channelID {
-		return t, nil
-	}
-	t.drill.loading = false
-	if m.err != nil {
-		return t, errMsg("channel videos: " + m.err.Error())
-	}
-	t.drill.setVideos(m.videos, t.aux)
-	t.drill.nav.GotoRow(0)
-	return t, nil
 }
 
 func (t Search) srchHandleKeyInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -534,8 +488,7 @@ func (t Search) srchHandleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key.Matches(msg, keys.Escape) && (len(t.channels) > 0 || len(t.videos) > 0) {
 		t.lastQuery = ""
 		t.resetResults()
-		t.drill.ch = nil
-		t.drill.videos = nil
+		t.drill.close()
 		t.histIdx = -1
 		t.recent.cursor = 0
 		t.recent.vs = 0
@@ -573,12 +526,7 @@ func (t Search) srchHandleKeyChannels(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	switch {
 	case key.Matches(msg, keys.DrillDown), key.Matches(msg, keys.Right), msg.Code == tea.KeyEnter:
 		if idx >= 0 && idx < n {
-			ch := t.channels[idx]
-			t.drill.ch = &ch
-			t.drill.videos = nil
-			t.drill.loading = true
-			t.drill.nav.GotoRow(0)
-			return t, t.srchChannelVideosCmd(ch)
+			return t.openDrill(t.channels[idx])
 		}
 	}
 	return t, nil
@@ -608,8 +556,7 @@ func (t Search) srchHandleKeyDrill(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if handled, back := handleDrillBackKey(&t.drill.nav, msg, keys, n); handled {
 		if back {
-			t.drill.ch = nil
-			t.drill.videos = nil
+			t.drill.close()
 		}
 		return t, nil
 	}
