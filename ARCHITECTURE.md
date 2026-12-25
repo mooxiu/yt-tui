@@ -529,8 +529,12 @@ on a framework-managed goroutine. Direct goroutine launches in the codebase are:
 - **The MPRIS poll loop** — writes positions to the DB, never back to the model.
 - **Background enrichment** — a single paced goroutine inside `InProc`. On start
   it syncs the subscription list from the account (`ChannelService.SubscribedChannels`,
-  so a reset DB re-seeds and new subs appear), backfills each channel's videos,
-  then runs the enrichment pass.
+  so a reset DB re-seeds, new subs appear and channels unsubscribed on YouTube
+  go; local subscriptions are left alone), refreshes the channels not updated for
+  `refresh_minutes`, oldest first, and crawls the ones never fetched in full. The
+  rest of the cycle — a quarter of `refresh_minutes`, at least 5 minutes — goes to
+  the enrichment pass; then it starts over. A large library has weeks of
+  enrichment to do, so every part is resumable and none may hold up the next cycle.
 
 In client/daemon mode these all run *on the daemon*; the TUI process holds no
 subprocess or DB goroutines at all — its only concurrency is the Connect

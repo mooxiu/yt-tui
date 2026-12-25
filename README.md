@@ -65,7 +65,8 @@ have.
 
 - Recommended feed and subscriptions feed (via your browser's YouTube cookies) —
   your subscription list is pulled from your account automatically on launch and
-  kept in sync as you subscribe/unsubscribe on YouTube
+  kept in sync as you subscribe/unsubscribe on YouTube. The subscriptions feed shows
+  the newest 5000 videos; open a channel for its full list
 - A unified **Channels** view: subscribed, recommended, blocked, and stale
   channels, each with its latest video shown inline
 - **Tags** view — organize channels with your own tags and browse by tag

@@ -99,6 +99,8 @@ type ChannelBackend interface {
 	AllChannels(ctx context.Context) ([]domain.Channel, error)
 	BlockedChannels(ctx context.Context) ([]domain.Channel, error)
 	GetChannelVideos(ctx context.Context, channelID string) ([]domain.Video, error)
+	// GetAllChannelVideos returns the newest videos across the channels, up to a
+	// fixed number; GetChannelVideos has the full list of one channel.
 	GetAllChannelVideos(ctx context.Context, channelIDs []string) ([]domain.Video, error)
 	GetChannelLatestAll(ctx context.Context) (map[string]domain.Video, error)
 	ChannelHideStats(ctx context.Context, channelID string) (hidden, played int, err error)

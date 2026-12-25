@@ -2,8 +2,11 @@ package enrich
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,8 +31,14 @@ func newFakeCat() *fakeCat { return &fakeCat{dates: map[string]string{}} }
 func (f *fakeCat) RecommendedVideosWithoutDetails(ctx context.Context) ([]domain.VideoRef, error) {
 	return f.rec, nil
 }
-func (f *fakeCat) SubscribedVideosWithoutDetails(context.Context, int) ([]domain.VideoRef, error) {
-	return f.sub, nil
+func (f *fakeCat) SubscribedVideosWithoutDetails(_ context.Context, limit int) ([]domain.VideoRef, error) {
+	var out []domain.VideoRef
+	for _, r := range f.sub {
+		if len(out) < limit && !slices.Contains(f.detailSaves, r.ID) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
 func (f *fakeCat) ThumbnailEligibleIDs(context.Context, int) (map[string]bool, error) {
 	return f.eligible, nil
@@ -50,12 +59,16 @@ func (f *fakeCat) SaveVideoDetailsCache(ctx context.Context, id, _, _ string, _ 
 type fakeFetcher struct {
 	byURL       map[string]domain.VideoDetails
 	order       []string
-	transcripts []string // watch URLs VideoDetailsWithTranscript was called with
-	srtDir      string   // when set, each unified call writes a canned .srt there
+	fail        map[string]bool // watch URLs VideoDetails fails for
+	transcripts []string        // watch URLs VideoDetailsWithTranscript was called with
+	srtDir      string          // when set, each unified call writes a canned .srt there
 }
 
 func (f *fakeFetcher) VideoDetails(_ context.Context, url string) (domain.VideoDetails, error) {
 	f.order = append(f.order, url)
+	if f.fail[url] {
+		return domain.VideoDetails{}, errors.New("members only")
+	}
 	return f.byURL[url], nil
 }
 
@@ -95,7 +108,7 @@ func TestRunDetailsOrderAndBackfill(t *testing.T) {
 	e := New(cat, yt, nil, nil, Params{DelaySeconds: 1})
 	e.sleep = noWait
 
-	e.Run(context.Background())
+	e.Run(context.Background(), time.Time{})
 
 	// Recommended is fetched before subscribed; s2 (empty URL) is skipped.
 	if len(yt.order) != 2 || yt.order[0] != "u-r1" || yt.order[1] != "u-s1" {
@@ -133,7 +146,7 @@ func TestRunTranscriptsBuildsNotes(t *testing.T) {
 	}
 	e.sleep = noWait
 
-	e.Run(context.Background())
+	e.Run(context.Background(), time.Time{})
 
 	// One unified fetch per eligible id (store starts empty).
 	if len(yt.transcripts) != 2 {
@@ -165,9 +178,68 @@ func TestRunStopsOnCancelledContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // already canceled
-	e.Run(ctx)
+	e.Run(ctx, time.Time{})
 
 	if len(yt.order) != 0 {
 		t.Fatalf("no fetches expected on canceled ctx, got %v", yt.order)
+	}
+}
+
+// manySubs lists n videos newest-first, the first failing of which can't be fetched.
+func manySubs(n, failing int) (*fakeCat, *fakeFetcher) {
+	cat, yt := newFakeCat(), &fakeFetcher{fail: map[string]bool{}}
+	for i := range n {
+		r := domain.VideoRef{ID: fmt.Sprintf("v%d", i), URL: fmt.Sprintf("u%d", i)}
+		cat.sub = append(cat.sub, r)
+		yt.fail[r.URL] = i < failing
+	}
+	return cat, yt
+}
+
+// A large backlog must not hold up the caller: Run returns at its time limit, and
+// the next one carries on with the videos still missing.
+func TestRunStopsAtTimeLimitAndResumes(t *testing.T) {
+	cat, yt := manySubs(1000, 0)
+	e := New(cat, yt, nil, nil, Params{DelaySeconds: 5})
+	clock := time.Unix(0, 0)
+	e.now = func() time.Time { return clock }
+	e.sleep = func(_ context.Context, d time.Duration) bool { clock = clock.Add(d); return true }
+
+	e.Run(context.Background(), clock.Add(time.Minute))
+	if len(yt.order) != 12 {
+		t.Fatalf("fetched %d videos in a minute at 5s each, want 12", len(yt.order))
+	}
+	e.Run(context.Background(), clock.Add(time.Minute))
+	if len(yt.order) != 24 || yt.order[12] != "u12" {
+		t.Fatalf("second run fetched %v, want it to continue at u12", yt.order[12:])
+	}
+	e.Run(context.Background(), time.Time{})
+	if len(cat.detailSaves) != 1000 {
+		t.Fatalf("unlimited run left %d videos without details", 1000-len(cat.detailSaves))
+	}
+}
+
+// More unfetchable videos than fit a batch must neither block the ones behind them
+// nor be fetched again before retryFailedAfter.
+func TestRunPutsOffFailingVideos(t *testing.T) {
+	const failing = detailsBatch + 50
+	cat, yt := manySubs(failing+10, failing)
+	e := New(cat, yt, nil, nil, Params{DelaySeconds: 5})
+	e.sleep = noWait
+	clock := time.Unix(0, 0)
+	e.now = func() time.Time { return clock }
+
+	e.Run(context.Background(), time.Time{})
+	if len(cat.detailSaves) != 10 || len(yt.order) != failing+10 {
+		t.Fatalf("saved %d and fetched %d, want 10 and %d", len(cat.detailSaves), len(yt.order), failing+10)
+	}
+	e.Run(context.Background(), time.Time{})
+	if len(yt.order) != failing+10 {
+		t.Fatalf("failed videos were fetched again right away")
+	}
+	clock = clock.Add(retryFailedAfter)
+	e.Run(context.Background(), time.Time{})
+	if len(yt.order) != 2*failing+10 {
+		t.Fatalf("fetched %d in total, want the failed ones retried once", len(yt.order))
 	}
 }

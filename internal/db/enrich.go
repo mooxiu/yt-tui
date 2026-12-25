@@ -83,30 +83,35 @@ func (d *DB) RecommendedVideosWithoutDetails(ctx context.Context) ([]domain.Vide
 }
 
 // SubscribedVideosWithoutDetails returns subscribed-channel videos lacking cached
-// details, newest-first. limit <= 0 means no limit (the full ~30h grind).
+// details, newest-first. limit <= 0 means no limit. Walking the videos by date
+// lets SQLite stop at the limit instead of collecting and sorting the whole
+// library first.
 func (d *DB) SubscribedVideosWithoutDetails(ctx context.Context, limit int) ([]domain.VideoRef, error) {
-	q := `
-		SELECT DISTINCT v.id, COALESCE(v.url,'')
-		FROM channel_videos cv
-		JOIN subscribed_channels sc
-			ON sc.channel_id = cv.channel_id AND sc.subscription_state != 'none'
-		JOIN videos v ON v.id = cv.video_id
-		LEFT JOIN video_details_cache dc ON dc.video_id = v.id
-		WHERE dc.video_id IS NULL
-		ORDER BY v.upload_date DESC`
-	if limit > 0 {
-		q += fmt.Sprintf(" LIMIT %d", limit)
+	if limit <= 0 {
+		limit = -1 // SQLite's "no limit"
 	}
-	return d.videoRefsWithoutDetails(ctx, q, "SubscribedVideosWithoutDetails")
+	return d.videoRefsWithoutDetails(ctx, `
+		SELECT v.id, COALESCE(v.url,'')
+		FROM videos v
+		WHERE NOT EXISTS (SELECT 1 FROM video_details_cache dc WHERE dc.video_id = v.id)
+			AND EXISTS (
+				SELECT 1 FROM channel_videos cv
+				JOIN subscribed_channels sc
+					ON sc.channel_id = cv.channel_id AND sc.subscription_state != 'none'
+				WHERE cv.video_id = v.id
+			)
+		ORDER BY v.upload_date DESC
+		LIMIT ?
+	`, "SubscribedVideosWithoutDetails", limit)
 }
 
 // videoRefsWithoutDetails runs a query projecting (id, url) and collects VideoRefs.
-func (d *DB) videoRefsWithoutDetails(ctx context.Context, query, label string) ([]domain.VideoRef, error) {
+func (d *DB) videoRefsWithoutDetails(ctx context.Context, query, label string, args ...any) ([]domain.VideoRef, error) {
 	refs, err := queryList(ctx, d.sql, query, func(rows *sql.Rows) (domain.VideoRef, error) {
 		var r domain.VideoRef
 		err := rows.Scan(&r.ID, &r.URL)
 		return r, err
-	})
+	}, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}

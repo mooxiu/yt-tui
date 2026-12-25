@@ -36,7 +36,7 @@ func TestRunThumbnailsSkipsCachedAndEvictsStale(t *testing.T) {
 	cat.eligible = map[string]bool{"keep1": true} // stale1 no longer eligible
 	e := &Enricher{cat: cat, th: store, p: Params{ThumbnailsPerChannel: 30}, sleep: noWait}
 
-	e.runThumbnails(context.Background())
+	e.runThumbnails(context.Background(), time.Time{})
 
 	if !store.Has("keep1") {
 		t.Error("eligible cached thumbnail keep1 should be retained")
@@ -56,7 +56,7 @@ func TestRunThumbnailsStopsOnCancelledContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	e.runThumbnails(ctx)
+	e.runThumbnails(ctx, time.Time{})
 
 	if store.Has("x") {
 		t.Error("canceled pass must not download/cache any thumbnail")

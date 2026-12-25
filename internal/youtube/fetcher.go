@@ -96,7 +96,9 @@ func (c *Client) SubscribedChannels(ctx context.Context) ([]domain.Channel, erro
 		if err := ctx.Err(); err != nil {
 			return all, fmt.Errorf("SubscribedChannels: %w", err)
 		}
-		args := buildArgsPage(c.cfg, u, start)
+		// Channels missing from this list are unsubscribed locally, so a page YouTube
+		// cut short has to fail; by default yt-dlp only warns about one.
+		args := append(buildArgsPage(c.cfg, u, start), "--extractor-args", "youtube:raise_incomplete_data")
 		page, raw, err := c.runAndParseChannels(ctx, args)
 		if err != nil {
 			return all, err

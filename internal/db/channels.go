@@ -139,15 +139,17 @@ func (d *DB) GetChannelVideos(ctx context.Context, channelID string) ([]domain.V
 // upstream failure than a genuine unsubscribe-from-everything. To actually clear
 // all subscriptions, remove them individually via RemoveSubscribedChannel.
 func (d *DB) SaveSubscribedChannels(ctx context.Context, channels []domain.Channel) error {
-	if len(channels) == 0 {
+	ids := make([]any, 0, len(channels))
+	for i := range channels {
+		if channels[i].ID != "" {
+			ids = append(ids, channels[i].ID)
+		}
+	}
+	if len(ids) == 0 {
 		return nil
 	}
 	return d.withTx(ctx, "SaveSubscribedChannels", func(tx *sql.Tx) error {
-		ids := make([]any, len(channels))
-		for i := range channels {
-			ids[i] = channels[i].ID
-		}
-		notIn := `subscription_state='subscribed_yt' AND channel_id NOT IN (` + placeholders(len(channels)) + `)`
+		notIn := `subscription_state='subscribed_yt' AND channel_id NOT IN (` + placeholders(len(ids)) + `)`
 		// GC annotation-free YT subs that dropped off the fetch.
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM subscribed_channels WHERE `+notIn+` AND alias='' AND tags=''`,
@@ -229,10 +231,28 @@ func (d *DB) SetChannelState(ctx context.Context, channelID string, state domain
 	return nil
 }
 
-// RemoveSubscribedChannel removes a single channel from the local subscriptions DB.
+// RemoveSubscribedChannel ends a single channel's stored subscription. Like a sync
+// (see SaveSubscribedChannels) it keeps a row carrying an alias, tags or a block,
+// at subscription_state='none'. The fetch progress is reset with it: unsubscribing
+// deletes the channel's videos, so subscribing again has to fetch them all.
 func (d *DB) RemoveSubscribedChannel(ctx context.Context, channelID string) error {
-	return d.execByChannelID(ctx, "RemoveSubscribedChannel",
-		`DELETE FROM subscribed_channels WHERE channel_id=?`, channelID)
+	return d.withTx(ctx, "RemoveSubscribedChannel", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM subscribed_channels WHERE channel_id=? AND alias='' AND tags='' AND blocked=0`,
+			channelID,
+		); err != nil {
+			return fmt.Errorf("RemoveSubscribedChannel delete: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE subscribed_channels
+			SET subscription_state='none', is_local=0, fetched_videos=0, videos_refreshed_at=0,
+			    updated_at=CURRENT_TIMESTAMP
+			WHERE channel_id=?`, channelID,
+		); err != nil {
+			return fmt.Errorf("RemoveSubscribedChannel transition: %w", err)
+		}
+		return nil
+	})
 }
 
 // DeleteChannelVideos removes all channel_videos rows for a given channel.
@@ -360,7 +380,14 @@ func (d *DB) SetChannelTags(ctx context.Context, channelID string, tags []string
 		strings.Join(tags, ","), channelID)
 }
 
-// GetAllChannelVideos returns all videos for the given channel IDs, newest first.
+// maxChannelVideos caps GetAllChannelVideos. The Feed and Tags tabs ask for the
+// list again every few seconds, and with hundreds of channels the whole of it runs
+// to hundreds of thousands of videos: seconds to read and seconds to display.
+const maxChannelVideos = 5000
+
+// GetAllChannelVideos returns the newest videos across the given channel IDs,
+// newest first and at most maxChannelVideos of them. A single channel's full list
+// comes from GetChannelVideos.
 func (d *DB) GetAllChannelVideos(ctx context.Context, channelIDs []string) ([]domain.Video, error) {
 	if len(channelIDs) == 0 {
 		return nil, nil
@@ -369,15 +396,32 @@ func (d *DB) GetAllChannelVideos(ctx context.Context, channelIDs []string) ([]do
 	for i, id := range channelIDs {
 		args[i] = id
 	}
+	in := `cv.channel_id IN (` + placeholders(len(channelIDs)) + `)`
+
+	// There are two ways to the newest videos: collect all of the channels' and
+	// sort them, or walk every video by date until enough turn up. The first costs
+	// about `selected` rows, the second about maxChannelVideos*total/selected.
+	// SQLite can't tell which is less, so the join order is fixed here.
+	var selected, total int
+	if err := d.sql.QueryRowContext(ctx,
+		`SELECT (SELECT COUNT(*) FROM channel_videos cv WHERE `+in+`), (SELECT COUNT(*) FROM channel_videos)`,
+		args...,
+	).Scan(&selected, &total); err != nil {
+		return nil, fmt.Errorf("GetAllChannelVideos count: %w", err)
+	}
+	from := `channel_videos cv CROSS JOIN videos v ON v.id = cv.video_id`
+	if selected > maxChannelVideos && selected*selected > maxChannelVideos*total {
+		from = `videos v CROSS JOIN channel_videos cv INDEXED BY idx_channel_videos_video ON cv.video_id = v.id`
+	}
 	out, err := queryList(ctx, d.sql, `
 		SELECT v.id, v.title, COALESCE(v.channel,''), cv.channel_id,
 		       COALESCE(v.duration,0), COALESCE(v.view_count,0),
 		       COALESCE(v.upload_date,''), COALESCE(v.url,'')
-		FROM channel_videos cv
-		JOIN videos v ON v.id = cv.video_id
-		WHERE cv.channel_id IN (`+placeholders(len(channelIDs))+`)
-		ORDER BY v.upload_date DESC
-	`, scanVideoRow, args...)
+		FROM `+from+`
+		WHERE `+in+`
+		ORDER BY v.upload_date DESC, v.id DESC
+		LIMIT ?
+	`, scanVideoRow, append(args, maxChannelVideos)...)
 	if err != nil {
 		return nil, fmt.Errorf("GetAllChannelVideos: %w", err)
 	}

@@ -28,6 +28,15 @@ import (
 // configurable, longer EnrichmentDelaySeconds governs the yt-dlp detail fetches.
 const thumbnailDelay = 300 * time.Millisecond
 
+// detailsBatch is how many subscribed videos are listed at a time. Listing anew
+// between batches lets videos that just came in go ahead of the old ones.
+const detailsBatch = 200
+
+// retryFailedAfter keeps videos whose details can't be fetched (members-only,
+// deleted) from being tried again on every run: being listed newest-first, enough
+// of them would take up each run's whole time.
+const retryFailedAfter = 6 * time.Hour
+
 // Catalog is the slice of the DB the enricher reads and writes. *db.DB satisfies it.
 type Catalog interface {
 	RecommendedVideosWithoutDetails(ctx context.Context) ([]domain.VideoRef, error)
@@ -65,6 +74,11 @@ type Enricher struct {
 	tr    *transcripts.Store
 	p     Params
 	sleep func(context.Context, time.Duration) bool // seam; real impl honors ctx cancellation
+	now   func() time.Time                          // seam
+
+	// retryAt holds the videos that yielded nothing and when to try them again.
+	// Only Run touches it, and runs don't overlap.
+	retryAt map[string]time.Time
 
 	// Which passes are enabled, decided once in New so Run doesn't re-derive the
 	// gate expressions (a divergence risk if a gate ever gains a condition).
@@ -83,29 +97,45 @@ func New(cat Catalog, yt Fetcher, th *thumbs.Store, tr *transcripts.Store, p Par
 		return nil
 	}
 	return &Enricher{
-		cat: cat, yt: yt, th: th, tr: tr, p: p, sleep: sleepCtx,
+		cat: cat, yt: yt, th: th, tr: tr, p: p, sleep: sleepCtx, now: time.Now,
+		retryAt:  map[string]time.Time{},
 		thumbsOn: thumbsOn, detailsOn: detailsOn, transcriptsOn: transcriptsOn,
 	}
 }
 
-// Run executes the pass to completion (or until ctx is canceled). Intended to
-// be called in its own goroutine.
-func (e *Enricher) Run(ctx context.Context) {
+// Run works through the passes until nothing is left, until passes (zero: no time
+// limit) or ctx is canceled. A large library takes weeks, so a caller with other
+// work on the same goroutine sets until; the next Run carries on from there.
+// Not to be called concurrently.
+func (e *Enricher) Run(ctx context.Context, until time.Time) {
 	if e.thumbsOn {
-		e.runThumbnails(ctx)
+		e.runThumbnails(ctx, until)
 	}
 	if e.transcriptsOn {
-		e.runTranscripts(ctx)
+		e.runTranscripts(ctx, until)
 	}
 	if e.detailsOn {
-		e.runDetails(ctx, "recommended", e.cat.RecommendedVideosWithoutDetails)
-		e.runDetails(ctx, "subscribed", func(ctx context.Context) ([]domain.VideoRef, error) {
-			return e.cat.SubscribedVideosWithoutDetails(ctx, 0) // 0 = the full grind
-		})
+		e.runDetails(ctx, until)
 	}
-	if ctx.Err() == nil {
+	if e.timeLeft(ctx, until) {
 		debug.Log("enrich: pass complete")
 	}
+}
+
+func (e *Enricher) timeLeft(ctx context.Context, until time.Time) bool {
+	return ctx.Err() == nil && (until.IsZero() || e.now().Before(until))
+}
+
+// putOff marks a video that yielded nothing, for retryFailedAfter.
+func (e *Enricher) putOff(id string) { e.retryAt[id] = e.now().Add(retryFailedAfter) }
+
+func (e *Enricher) isPutOff(id string) bool {
+	at, ok := e.retryAt[id]
+	if ok && !e.now().Before(at) {
+		delete(e.retryAt, id)
+		return false
+	}
+	return ok
 }
 
 // runTranscripts builds the canonical markdown note for every eligible video
@@ -113,7 +143,7 @@ func (e *Enricher) Run(ctx context.Context) {
 // DelaySeconds, then evicts .srt archives no longer eligible. Each note comes
 // from one unified fetch (metadata + .srt), whose metadata is also applied to
 // the DB — so the later details pass skips these videos.
-func (e *Enricher) runTranscripts(ctx context.Context) {
+func (e *Enricher) runTranscripts(ctx context.Context, until time.Time) {
 	keep, err := e.cat.ThumbnailEligibleIDs(ctx, e.p.ThumbnailsPerChannel)
 	if err != nil {
 		debug.Log("enrich: transcript eligible set: %v", err)
@@ -127,19 +157,22 @@ func (e *Enricher) runTranscripts(ctx context.Context) {
 	delay := time.Duration(e.p.DelaySeconds) * time.Second
 	built := 0
 	for id := range keep {
-		if ctx.Err() != nil {
+		if !e.timeLeft(ctx, until) {
 			return
 		}
-		if e.tr.HasMarkdown(id) {
+		if e.tr.HasMarkdown(id) || e.isPutOff(id) {
 			continue
 		}
 		d, err := e.yt.VideoDetailsWithTranscript(ctx, watchURL(id), strings.Join(e.p.SubtitleLangs, ","), e.p.SponsorBlockCats, e.tr.OutputTemplate())
 		if err != nil {
 			debug.Log("enrich: transcript %s: %v", id, err)
+			e.putOff(id)
 		} else {
 			e.applyDetails(ctx, id, d) // populate DB so runDetails skips this video
 			if e.writeNote(id, d) {
 				built++
+			} else {
+				e.putOff(id)
 			}
 		}
 		if !e.sleep(ctx, delay) {
@@ -171,7 +204,7 @@ func watchURL(id string) string { return "https://www.youtube.com/watch?v=" + id
 
 // runThumbnails caches the thumbnail image for every eligible video that isn't
 // already on disk, then evicts any cached image no longer eligible.
-func (e *Enricher) runThumbnails(ctx context.Context) {
+func (e *Enricher) runThumbnails(ctx context.Context, until time.Time) {
 	keep, err := e.cat.ThumbnailEligibleIDs(ctx, e.p.ThumbnailsPerChannel)
 	if err != nil {
 		debug.Log("enrich: thumbnail eligible set: %v", err)
@@ -184,7 +217,7 @@ func (e *Enricher) runThumbnails(ctx context.Context) {
 	}
 	fetched := 0
 	for id := range keep {
-		if ctx.Err() != nil {
+		if !e.timeLeft(ctx, until) {
 			return
 		}
 		if e.th.Has(id) {
@@ -207,45 +240,70 @@ func (e *Enricher) runThumbnails(ctx context.Context) {
 	debug.Log("enrich: cached %d new thumbnails (%d eligible)", fetched, len(keep))
 }
 
-// runDetails fetches full metadata for each ref in the batch, pacing yt-dlp
-// calls by DelaySeconds. list is a thunk so the (possibly large) query runs at
-// step time, not up front.
-func (e *Enricher) runDetails(ctx context.Context, label string, list func(context.Context) ([]domain.VideoRef, error)) {
-	refs, err := list(ctx)
+// runDetails fetches full metadata for the recommended videos lacking it, then for
+// the subscribed channels', newest first.
+func (e *Enricher) runDetails(ctx context.Context, until time.Time) {
+	refs, err := e.cat.RecommendedVideosWithoutDetails(ctx)
 	if err != nil {
-		debug.Log("enrich: %s batch: %v", label, err)
-		return
+		debug.Log("enrich: recommended batch: %v", err)
 	}
-	if len(refs) == 0 {
-		return
-	}
-	delay := time.Duration(e.p.DelaySeconds) * time.Second
-	done := 0
-	for _, r := range refs {
-		if ctx.Err() != nil {
+	e.fetchDetails(ctx, until, "recommended", refs)
+	for e.timeLeft(ctx, until) {
+		// The videos put off are still listed, so make room for them.
+		refs, err := e.cat.SubscribedVideosWithoutDetails(ctx, detailsBatch+len(e.retryAt))
+		if err != nil {
+			debug.Log("enrich: subscribed batch: %v", err)
 			return
 		}
-		if r.URL == "" {
+		if e.fetchDetails(ctx, until, "subscribed", refs) == 0 {
+			return
+		}
+	}
+}
+
+// fetchDetails fetches full metadata for each ref, pacing yt-dlp calls by
+// DelaySeconds. It returns how many it tried; each of those now either has its
+// details or is put off.
+func (e *Enricher) fetchDetails(ctx context.Context, until time.Time, label string, refs []domain.VideoRef) int {
+	delay := time.Duration(e.p.DelaySeconds) * time.Second
+	tried, done := 0, 0
+	for _, r := range refs {
+		if !e.timeLeft(ctx, until) {
+			break
+		}
+		if e.isPutOff(r.ID) {
 			continue
 		}
+		if r.URL == "" {
+			e.putOff(r.ID)
+			continue
+		}
+		tried++
 		d, err := e.yt.VideoDetails(ctx, r.URL)
 		if err != nil {
 			debug.Log("enrich: %s details %s: %v", label, r.ID, err)
+			e.putOff(r.ID)
 		} else {
 			e.applyDetails(ctx, r.ID, d)
 			done++
 		}
 		if !e.sleep(ctx, delay) {
-			return
+			break
 		}
 	}
-	debug.Log("enrich: %s details enriched %d/%d", label, done, len(refs))
+	if tried > 0 {
+		debug.Log("enrich: %s details enriched %d/%d", label, done, tried)
+	}
+	return tried
 }
 
 // applyDetails persists a fetched video's full metadata: the exact upload date
 // (replacing the approximate one), the details cache, and processed chapters,
 // SponsorBlock segments and description links — mirroring what opening the video
 // in the TUI caches.
+//
+// Should the details cache not take them, the video stays listed as lacking
+// details, so it is put off like a failed fetch.
 func (e *Enricher) applyDetails(ctx context.Context, videoID string, d domain.VideoDetails) {
 	if len(d.UploadDate) == 8 {
 		if err := e.cat.UpdateVideoUploadDate(ctx, videoID, d.UploadDate); err != nil {
@@ -254,6 +312,7 @@ func (e *Enricher) applyDetails(ctx context.Context, videoID string, d domain.Vi
 	}
 	if err := e.cat.SaveVideoDetailsCache(ctx, videoID, d.Description, d.ThumbnailURL, d.Subscribers); err != nil {
 		debug.Log("enrich: details cache %s: %v", videoID, err)
+		e.putOff(videoID)
 	}
 	chapters, sb := media.ProcessChapters(d.Chapters)
 	if len(chapters) > 0 {

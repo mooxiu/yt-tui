@@ -248,8 +248,37 @@ func (c *Client) runAndParseRecommended(ctx context.Context, args []string) ([]d
 	return runWithRetry(ctx, c.runner, "video", args, parseRecommendedLines)
 }
 
+// runAndParseChannels fails when yt-dlp does, even if it printed some channels
+// first: unlike the video listings, part of a subscription list is not usable.
 func (c *Client) runAndParseChannels(ctx context.Context, args []string) ([]domain.Channel, int, error) {
-	return runWithRetry(ctx, c.runner, "channel", args, parseChannelLines)
+	r := &exitRecorder{Runner: c.runner}
+	page, raw, err := runWithRetry(ctx, r, "channel", args, parseChannelLines)
+	if err == nil && r.exitErr != nil {
+		return nil, 0, fmt.Errorf("yt-dlp returned an incomplete channel list: %w", r.exitErr)
+	}
+	return page, raw, err
+}
+
+// exitRecorder keeps the exit error of the last command it ran, which waitErr
+// drops when there was output.
+type exitRecorder struct {
+	procexec.Runner
+	exitErr error
+}
+
+func (r *exitRecorder) Command(ctx context.Context, name string, args ...string) procexec.Cmd {
+	r.exitErr = nil
+	return recordedCmd{Cmd: r.Runner.Command(ctx, name, args...), rec: r}
+}
+
+type recordedCmd struct {
+	procexec.Cmd
+	rec *exitRecorder
+}
+
+func (c recordedCmd) Wait() error {
+	c.rec.exitErr = c.Cmd.Wait()
+	return c.rec.exitErr
 }
 
 func (c *Client) runAndParsePlaylists(ctx context.Context, args []string) ([]domain.YTPlaylist, int, error) {

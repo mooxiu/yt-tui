@@ -119,6 +119,14 @@ func TestVideosWithoutDetailsExcludesCached(t *testing.T) {
 		t.Fatalf("subscribed-without-details = %+v, want [s2]", subs)
 	}
 
+	if err = d.SaveChannelVideos(context.Background(), "UCsub", []domain.Video{vid("s0", "20240101"), vid("s3", "20250104")}); err != nil {
+		t.Fatalf("SaveChannelVideos: %v", err)
+	}
+	subs, err = d.SubscribedVideosWithoutDetails(context.Background(), 2)
+	if err != nil || len(subs) != 2 || subs[0].ID != "s3" || subs[1].ID != "s2" {
+		t.Fatalf("newest two without details = %+v (err %v), want [s3 s2]", subs, err)
+	}
+
 	recs, err := d.RecommendedVideosWithoutDetails(context.Background())
 	if err != nil {
 		t.Fatalf("RecommendedVideosWithoutDetails: %v", err)

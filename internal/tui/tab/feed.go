@@ -2,6 +2,7 @@ package tab
 
 import (
 	"context"
+	"slices"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -124,6 +125,9 @@ type Feed struct {
 	recVideos   []domain.Video
 	subVideos   []domain.Video
 	staleVideos []domain.Video
+	// subLoaded is the last list read for subVideos, which itself is sorted and
+	// edited in place. Polls bringing the same list again are ignored.
+	subLoaded []domain.Video
 	// Per-source fetch lifecycle. A single loadState per source replaces the old
 	// loaded/loading bool pairs, so "loaded && loading" can't be represented (L-3).
 	recLoad   loadState
@@ -355,6 +359,10 @@ func (t Feed) onSubLoaded(m feedSubLoadedMsg) (tea.Model, tea.Cmd) {
 		t.rebuild()
 		return t, errMsg("feed: " + m.err.Error())
 	}
+	if len(m.videos) > 0 && slices.Equal(m.videos, t.subLoaded) {
+		return t, nil
+	}
+	t.subLoaded = slices.Clone(m.videos)
 	t.subVideos = m.videos
 	t.rebuild()
 	return t, nil
