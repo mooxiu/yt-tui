@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/EugeneShtoka/yt-tui/internal/domain"
@@ -142,4 +143,52 @@ func TestEmojiCleanupSkipsCheckedVideos(t *testing.T) {
 	if !clean(true, "a") {
 		t.Error("video not cleaned after the option was off")
 	}
+}
+
+// The remembered list has to give way to any change, from here or another process,
+// and must not be reachable through what a caller does to its copy.
+func TestGetAllChannelVideosNoticesChanges(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	d, err := New(dir, false, 90)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	other, err := New(dir, false, 90)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close(); _ = other.Close() })
+	want := func(when string, channels []string, ids ...string) {
+		t.Helper()
+		for range 2 { // read, then remembered
+			videos, err := d.GetAllChannelVideos(ctx, channels)
+			var got []string
+			for i := range videos {
+				got = append(got, videos[i].ID)
+				videos[i].ID = "scribbled over"
+			}
+			if err != nil || !slices.Equal(got, ids) {
+				t.Errorf("%s: videos = %v (err %v), want %v", when, got, err, ids)
+			}
+		}
+	}
+	save := func(d *DB, ch string, v domain.Video) {
+		t.Helper()
+		if err := d.SaveChannelVideos(ctx, ch, []domain.Video{v}); err != nil {
+			t.Fatalf("SaveChannelVideos: %v", err)
+		}
+	}
+	save(d, "UC", vid("a", "20990101"))
+	want("first", []string{"UC"}, "a")
+	save(d, "UC", vid("b", "20990102"))
+	want("after a save", []string{"UC"}, "b", "a")
+	save(other, "UC2", vid("c", "20990103"))
+	want("other channels, saved elsewhere", []string{"UC", "UC2"}, "c", "b", "a")
+	save(other, "UC", vid("d", "20990104"))
+	want("saved elsewhere", []string{"UC", "UC2"}, "d", "c", "b", "a")
+	if err := d.UpdateVideoUploadDate(ctx, "a", "20990105"); err != nil {
+		t.Fatal(err)
+	}
+	want("date changed", []string{"UC", "UC2"}, "a", "d", "c", "b")
 }

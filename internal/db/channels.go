@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/EugeneShtoka/yt-tui/internal/domain"
@@ -395,6 +397,43 @@ func (d *DB) GetAllChannelVideos(ctx context.Context, channelIDs []string) ([]do
 	if len(channelIDs) == 0 {
 		return nil, nil
 	}
+	d.videos.mu.Lock()
+	defer d.videos.mu.Unlock()
+	next := channelVideosCache{channelIDs: slices.Clone(channelIDs), videos: d.videos.videos}
+	err := d.withTx(ctx, "GetAllChannelVideos", func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT total_changes(), data_version FROM pragma_data_version`).
+			Scan(&next.changes, &next.version); err != nil {
+			return fmt.Errorf("version: %w", err)
+		}
+		if next.changes == d.videos.changes && next.version == d.videos.version &&
+			slices.Equal(next.channelIDs, d.videos.channelIDs) {
+			return nil
+		}
+		var err error
+		next.videos, err = newestChannelVideos(ctx, tx, channelIDs)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("GetAllChannelVideos: %w", err)
+	}
+	d.videos.channelIDs, d.videos.videos = next.channelIDs, next.videos
+	d.videos.changes, d.videos.version = next.changes, next.version
+	return slices.Clone(next.videos), nil
+}
+
+// channelVideosCache holds the last answer of GetAllChannelVideos. The tab showing
+// it asks again every few seconds, mostly for nothing new, and reading thousands of
+// videos each time kept both the processor and the garbage collector busy.
+type channelVideosCache struct {
+	mu         sync.Mutex
+	channelIDs []string
+	videos     []domain.Video
+	// The state of the database at the time: rows changed so far over our connection,
+	// and PRAGMA data_version, which moves when another process writes.
+	changes, version int64
+}
+
+func newestChannelVideos(ctx context.Context, q *sql.Tx, channelIDs []string) ([]domain.Video, error) {
 	args := make([]any, len(channelIDs))
 	for i, id := range channelIDs {
 		args[i] = id
@@ -406,17 +445,17 @@ func (d *DB) GetAllChannelVideos(ctx context.Context, channelIDs []string) ([]do
 	// about `selected` rows, the second about maxChannelVideos*total/selected.
 	// SQLite can't tell which is less, so the join order is fixed here.
 	var selected, total int
-	if err := d.sql.QueryRowContext(ctx,
+	if err := q.QueryRowContext(ctx,
 		`SELECT (SELECT COUNT(*) FROM channel_videos cv WHERE `+in+`), (SELECT COUNT(*) FROM channel_videos)`,
 		args...,
 	).Scan(&selected, &total); err != nil {
-		return nil, fmt.Errorf("GetAllChannelVideos count: %w", err)
+		return nil, fmt.Errorf("count: %w", err)
 	}
 	from := `channel_videos cv CROSS JOIN videos v ON v.id = cv.video_id`
 	if selected > maxChannelVideos && selected*selected > maxChannelVideos*total {
 		from = `videos v CROSS JOIN channel_videos cv INDEXED BY idx_channel_videos_video ON cv.video_id = v.id`
 	}
-	out, err := queryList(ctx, d.sql, `
+	return queryList(ctx, q, `
 		SELECT v.id, v.title, COALESCE(v.channel,''), cv.channel_id,
 		       COALESCE(v.duration,0), COALESCE(v.view_count,0),
 		       COALESCE(v.upload_date,''), COALESCE(v.url,'')
@@ -425,10 +464,6 @@ func (d *DB) GetAllChannelVideos(ctx context.Context, channelIDs []string) ([]do
 		ORDER BY v.upload_date DESC, v.id DESC
 		LIMIT ?
 	`, scanVideoRow, append(args, maxChannelVideos)...)
-	if err != nil {
-		return nil, fmt.Errorf("GetAllChannelVideos: %w", err)
-	}
-	return out, nil
 }
 
 // ChannelHideStats returns count of hidden videos and played videos for a channel.

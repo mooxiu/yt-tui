@@ -1,6 +1,7 @@
 package config
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -236,15 +237,19 @@ func validPanelMode(typ, mode string) bool {
 
 // pruneTabKeys removes tab-chord hotkeys that reference a panel name not present
 // in the (already validated) panel list, so a rename/removal can't leave a
-// dangling binding, and records each pruned hotkey on log.
+// dangling binding, and records each pruned hotkey on log. A built-in hotkey goes
+// quietly: it is there because every config gets it, not because the user set it.
 func pruneTabKeys(cfg *Config, log *issueLog) {
 	names := make(map[string]bool, len(cfg.Panels))
 	for _, p := range cfg.Panels {
 		names[p.Name] = true
 	}
+	defaults := defaultTabKeys()
 	for hotkey, name := range cfg.Keybindings.TabKeys {
 		if !names[name] {
-			log.warnf("tab hotkey %q points at unknown panel %q; ignoring it", hotkey, name)
+			if defaults[hotkey] != name {
+				log.warnf("tab hotkey %q points at unknown panel %q; ignoring it", hotkey, name)
+			}
 			delete(cfg.Keybindings.TabKeys, hotkey)
 		}
 	}
@@ -268,4 +273,31 @@ func warnUnreachablePanels(cfg *Config, log *issueLog) {
 		}
 		log.warnf("panel %q is past the 9th position and has no tab hotkey; it is reachable only by Tab/Shift-Tab cycling", p.Name)
 	}
+}
+
+// upgradeDefaultPanels moves a config still on the first built-in tab layout to the
+// current one. The file always spells out its panels, so without this a change to
+// DefaultPanels would reach new installs only. A layout the user changed is theirs
+// and stays; panels keep their mode and sort.
+func upgradeDefaultPanels(cfg *Config) {
+	if cfg.LayoutVersion >= layoutVersion {
+		return
+	}
+	cfg.LayoutVersion = layoutVersion
+	byName := make(map[string]Panel, len(cfg.Panels))
+	names := make([]string, len(cfg.Panels))
+	for i, p := range cfg.Panels {
+		if p.Name != p.Type {
+			return
+		}
+		names[i], byName[p.Name] = p.Name, p
+	}
+	if !slices.Equal(names, firstDefaultPanels) {
+		return
+	}
+	panels := make([]Panel, len(DefaultPanels))
+	for i, p := range DefaultPanels {
+		panels[i] = byName[p.Name]
+	}
+	cfg.Panels = panels
 }

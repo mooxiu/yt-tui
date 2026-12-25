@@ -161,8 +161,8 @@ func defaultKeyBindings() KeyBindings { //nolint:funlen // flat default table: o
 }
 
 // defaultTabKeys reproduces the built-in tab hotkeys (hotkey → panel name),
-// matching the names in DefaultPanels so the default layout behaves exactly as
-// before the panel/map migration.
+// matching the names in DefaultPanels, plus "tags" for when that panel is added.
+// Hotkeys of absent panels are dropped on load (pruneTabKeys).
 func defaultTabKeys() map[string]string {
 	return map[string]string{
 		"f": "feed",

@@ -184,7 +184,7 @@ type FeedOpts struct {
 }
 
 func NewFeed(ctx context.Context, backend feedBackend, keys keymap.KeyMap, circular bool, opts FeedOpts, wantCols ...string) Feed {
-	cols := videotable.SelectColumns(feedColumns(), wantCols)
+	cols, sortKeys := panelColumns(feedColumns(), wantCols, videotable.KeyWatched, videotable.KeyCount)
 	mode := parseFeedMode(opts.Mode)
 	labels := make([]string, len(feedModes))
 	for i := range feedModes {
@@ -210,7 +210,7 @@ func NewFeed(ctx context.Context, backend feedBackend, keys keymap.KeyMap, circu
 		feed:               feed.New(nil),
 		nav:                videotable.NewTableNav(cols, circular, 2),
 		cols:               cols,
-		sort:               newSortState(sortModeOr(opts.Sort, feed.SortDate), videotable.ColumnKeys(cols)),
+		sort:               newSortState(sortModeOr(opts.Sort, feed.SortDate), sortKeys),
 		pendingUnsub:       make(map[string][]domain.Video),
 		pendingBlock:       make(map[string]blockedSources),
 	}

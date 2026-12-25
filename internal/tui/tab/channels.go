@@ -166,7 +166,8 @@ type ChannelsOpts struct {
 }
 
 func NewChannels(ctx context.Context, backend channelsBackend, keys keymap.KeyMap, circular bool, opts ChannelsOpts, wantCols ...string) Channels {
-	chCols := videotable.SelectColumns(channelColumns(), wantCols)
+	chCols, sortKeys := panelColumns(channelColumns(), wantCols,
+		videotable.KeyChState, videotable.KeyChTags, videotable.KeyChSubs, videotable.KeyWatched, videotable.KeyChViews)
 	chVidCols := videotable.StandardVideoColumns()
 	return Channels{
 		ctx:                ctx,
@@ -180,7 +181,7 @@ func NewChannels(ctx context.Context, backend channelsBackend, keys keymap.KeyMa
 		recFeedIDs:         map[string]bool{},
 		stale:              staleFilter{hide: opts.HideStale, days: opts.StaleDays},
 		picker:             newModePicker("View", modeLabels(channelModes), circular),
-		sort:               newSortState(sortModeOr(opts.Sort, feed.SortDate), videotable.ColumnKeys(chCols)),
+		sort:               newSortState(sortModeOr(opts.Sort, feed.SortDate), sortKeys),
 		editInput:          textinput.New(),
 		masterDetail: masterDetail{
 			listNav: videotable.NewTableNav(chCols, circular, 2),

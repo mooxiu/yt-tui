@@ -16,15 +16,15 @@ import (
 
 func panelTestBackend() apitest.NopBackend { return apitest.NopBackend{} }
 
-// TestBuildPanelsDefaultLayout: the default panel list reproduces the historical
-// tab order, one tab per panel, with the expected tab IDs.
+// TestBuildPanelsDefaultLayout: the default panel list builds one tab per panel,
+// in order.
 func TestBuildPanelsDefaultLayout(t *testing.T) {
 	keys := keymap.Build(config.KeyBindings{})
 	cfg := &config.Config{}
 	tabs := buildPanels(context.Background(), config.DefaultPanels, panelTestBackend(), keys, cfg)
 	want := []tuipkg.TabID{
-		tuipkg.TabFeed, tuipkg.TabChannels, tuipkg.TabTags, tuipkg.TabPlaylists,
-		tuipkg.TabSearch, tuipkg.TabDownloading, tuipkg.TabLocal, tuipkg.TabHistory, tuipkg.TabActivity,
+		tuipkg.TabFeed, tuipkg.TabChannels, tuipkg.TabSearch, tuipkg.TabDownloading,
+		tuipkg.TabLocal, tuipkg.TabHistory, tuipkg.TabActivity, tuipkg.TabPlaylists,
 	}
 	if len(tabs) != len(want) {
 		t.Fatalf("buildPanels(DefaultPanels) = %d tabs, want %d", len(tabs), len(want))
@@ -173,9 +173,31 @@ func TestChordNavigatesByNamedHotkey(t *testing.T) {
 func TestChordNavigatesByPositional(t *testing.T) {
 	r := newPanelRoot(config.DefaultPanels, nil)
 	r, _ = r.handleKey(tea.KeyPressMsg{Text: "t"}) // arm
-	r, _ = r.handleKey(tea.KeyPressMsg{Text: "3"}) // 3rd panel → tags
-	if r.activeTab().ID() != tuipkg.TabTags {
-		t.Errorf("chord t-3 activated %v, want TabTags (3rd panel)", r.activeTab().ID())
+	r, _ = r.handleKey(tea.KeyPressMsg{Text: "3"}) // 3rd panel → search
+	if r.activeTab().ID() != tuipkg.TabSearch {
+		t.Errorf("chord t-3 activated %v, want TabSearch (3rd panel)", r.activeTab().ID())
+	}
+}
+
+// Tab has to go all the way around: no panel may keep the key to itself just for
+// having been switched to.
+func TestTabKeyCyclesThroughEveryPanel(t *testing.T) {
+	r := newPanelRoot(config.DefaultPanels, nil)
+	for i := range config.DefaultPanels {
+		if r.router.activeIdx != i {
+			t.Fatalf("after %d presses of tab: panel %d (%s)", i, r.router.activeIdx, r.activeTab().Title())
+		}
+		var cmd tea.Cmd
+		r, cmd = r.handleKey(tea.KeyPressMsg{Code: tea.KeyTab})
+		if batch, ok := runCmd(cmd).(tea.BatchMsg); ok { // what the switch sets off
+			for _, c := range batch {
+				model, _ := r.Update(runCmd(c))
+				r = model.(Root)
+			}
+		}
+	}
+	if r.router.activeIdx != 0 {
+		t.Errorf("did not come back around: panel %d", r.router.activeIdx)
 	}
 }
 

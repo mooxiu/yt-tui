@@ -12,8 +12,9 @@ import (
 
 // latestCache memoizes GetChannelLatestAll. Deriving every channel's newest video
 // walks the whole channel_videos table, while the Channels tab asks for it on every
-// poll tick, over the one connection everything else waits for. Temporary triggers record which channels were touched since the
-// last read, so only those are derived again, whichever code path changed them.
+// poll tick, over the one connection everything else waits for. Temporary triggers
+// record which channels were touched since the last read, so only those are derived
+// again, whichever code path changed them.
 type latestCache struct {
 	mu        sync.Mutex
 	byChannel map[string]domain.Video // nil until first derived

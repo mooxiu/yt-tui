@@ -105,7 +105,6 @@ func NewSearch(ctx context.Context, backend searchBackend, keys keymap.KeyMap, c
 	ti := textinput.New()
 	ti.Placeholder = "Search YouTube…"
 	ti.CharLimit = 200
-	ti.Focus()
 
 	chCols := []videotable.ColumnDef[domain.Channel]{
 		videotable.NumCol[domain.Channel](),
@@ -127,7 +126,10 @@ func NewSearch(ctx context.Context, backend searchBackend, keys keymap.KeyMap, c
 		crawled:  make(map[string]bool),
 		chCols:   chCols,
 		vidCols:  vidCols,
-		recent:   recentSearches{listCursor: listCursor{circular: circular}},
+		// The input is not focused until asked for: it takes every key, so tabbing
+		// through the tabs would get stuck here. No recent search is selected yet.
+		recent:     recentSearches{listCursor: listCursor{cursor: -1, circular: circular}},
+		recentMode: true,
 	}
 }
 
@@ -206,9 +208,6 @@ func (t Search) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tuipkg.ContentSizeMsg:
 		return t.onContentSize(m)
 
-	case tuipkg.SearchFocusInputMsg:
-		return t.onFocusInput()
-
 	case tuipkg.HistoryChangedMsg:
 		return t, t.srchLoadRecentCmd()
 
@@ -282,25 +281,13 @@ func (t Search) onSearchActivate(m tuipkg.SearchActivateMsg) (tea.Model, tea.Cmd
 
 // routeKey dispatches a key press to the active input/recent/result handler.
 func (t Search) routeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if t.recentMode {
-		return t.srchHandleKeyRecentMode(msg)
-	}
 	if t.input.Focused() {
 		return t.srchHandleKeyInput(msg)
 	}
-	return t.srchHandleKey(msg)
-}
-
-func (t Search) onFocusInput() (tea.Model, tea.Cmd) {
-	if t.lastQuery == "" && !t.loading {
-		t.recentMode = false
-		t.histIdx = -1
-		t.recent.cursor = 0
-		t.input.SetValue("")
-		t.input.Focus()
-		return t, textinput.Blink
+	if t.recentMode {
+		return t.srchHandleKeyRecentMode(msg)
 	}
-	return t, nil
+	return t.srchHandleKey(msg)
 }
 
 func (t Search) onRecentLoaded(m srchRecentLoadedMsg) (tea.Model, tea.Cmd) {
@@ -318,6 +305,7 @@ func (t Search) onRecentLoaded(m srchRecentLoadedMsg) (tea.Model, tea.Cmd) {
 func (t Search) onSearchResult(m srchResultMsg) (tea.Model, tea.Cmd) {
 	t.loading = false
 	if m.err != nil {
+		t.recentMode = true // the results are gone, so the recent searches show
 		return t, errMsg("search: " + m.err.Error())
 	}
 	t.lastQuery = m.query
@@ -353,6 +341,7 @@ func (t Search) srchHandleKeyInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		t.histIdx = -1
 		t.recent.cursor = -1
+		t.recentMode = false
 		t.input.Blur()
 		t.loading = true
 		t.resetResults()
@@ -360,8 +349,8 @@ func (t Search) srchHandleKeyInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyEscape:
 		t.input.Blur()
+		t.recentMode = true
 		if len(t.recent.queries) > 0 {
-			t.recentMode = true
 			t.recent.cursor = max(t.histIdx, 0)
 			t.histIdx = -1
 		}
@@ -425,19 +414,17 @@ func (t Search) srchHandleKeyRecentMode(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		t.recent.page(+1, pageH)
 	case key.Matches(msg, keys.GotoBottom):
 		t.recent.jumpTo(n-1, pageH)
-	case key.Matches(msg, keys.DrillDown), key.Matches(msg, keys.Play):
+	case key.Matches(msg, keys.DrillDown), key.Matches(msg, keys.Play), msg.Code == tea.KeyEnter:
 		c := t.recent.cursor
 		if c >= 0 && c < n {
 			return t.srchExecuteRecent(t.recent.queries[c])
 		}
-	case msg.Code == tea.KeyEnter:
-		c := t.recent.cursor
-		if c >= 0 && c < n {
-			return t.srchExecuteRecent(t.recent.queries[c])
+		if msg.Code == tea.KeyEnter {
+			return t.recentExitToInput(n)
 		}
 	case key.Matches(msg, keys.Delete):
 		return t.recentDeleteCurrent(n)
-	case key.Matches(msg, keys.Escape), key.Matches(msg, keys.Filter):
+	case key.Matches(msg, keys.Filter), key.Matches(msg, keys.Escape) && t.recent.cursor >= 0:
 		return t.recentExitToInput(n)
 	}
 	return t, nil

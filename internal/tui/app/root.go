@@ -829,7 +829,7 @@ func (r Root) handleNavigateToPanel(m tuipkg.NavigateToPanelMsg) (Root, tea.Cmd)
 }
 
 // applyNavigate activates the panel at index i, syncs the tab bar + status
-// hints, and drives the Search tab's prefill/focus behavior.
+// hints, and has the Search tab run query when there is one.
 func (r Root) applyNavigate(i int, query string) (Root, tea.Cmd) {
 	if !r.router.valid(i) {
 		return r, nil
@@ -839,12 +839,8 @@ func (r Root) applyNavigate(i int, query string) (Root, tea.Cmd) {
 	r.statusBar = r.statusBar.WithHints(r.tabHints())
 	var refreshCmd tea.Cmd
 	r, refreshCmd = r.refreshOnOpen()
-	if r.activeTab().ID() == tuipkg.TabSearch {
-		if query != "" {
-			q := query
-			return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchActivateMsg{Query: q} })
-		}
-		return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchFocusInputMsg{} })
+	if query != "" && r.activeTab().ID() == tuipkg.TabSearch {
+		return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchActivateMsg{Query: query} })
 	}
 	return r, refreshCmd
 }
@@ -1013,12 +1009,7 @@ func (r Root) cycleTab(dir int) (Root, tea.Cmd) {
 	r.router.setActive(r.router.wrapIndex(dir))
 	r.tabBar = r.tabBar.WithActive(r.router.activeIdx)
 	r.statusBar = r.statusBar.WithHints(r.tabHints())
-	var refreshCmd tea.Cmd
-	r, refreshCmd = r.refreshOnOpen()
-	if r.activeTab().ID() == tuipkg.TabSearch {
-		return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchFocusInputMsg{} })
-	}
-	return r, refreshCmd
+	return r.refreshOnOpen()
 }
 
 // refreshOnOpen nudges the just-activated tab to reload its DB-backed data

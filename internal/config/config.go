@@ -117,10 +117,14 @@ type ClientConfig struct {
 	// playback carries on and a background tracker keeps its resume position current.
 	ClosePlayerOnQuit bool    `toml:"close_player_on_quit"`
 	Theme             string  `toml:"theme,omitempty"`
-	Panels            []Panel `toml:"panels"`          // ordered, data-driven tab bar; empty falls back to DefaultPanels
-	HintMode          string  `toml:"hint_mode"`       // "full" | "minimal" | "none"
-	DurationFormat    string  `toml:"duration_format"` // see render.DurFmt constants
-	DateFormat        string  `toml:"date_format"`     // see render.DateFmt constants
+	Panels            []Panel `toml:"panels"` // ordered, data-driven tab bar; empty falls back to DefaultPanels
+	// LayoutVersion is the built-in tab layout this config was last written with. It
+	// lets a new layout reach configs still on an old one exactly once, so a user who
+	// goes back to the old layout keeps it.
+	LayoutVersion  int    `toml:"layout_version"`
+	HintMode       string `toml:"hint_mode"`       // "full" | "minimal" | "none"
+	DurationFormat string `toml:"duration_format"` // see render.DurFmt constants
+	DateFormat     string `toml:"date_format"`     // see render.DateFmt constants
 	// TranscriptWidth sizes the transcript popup: an absolute column count ("80")
 	// or a percentage of the terminal width ("50%"). Defaults to "50%".
 	TranscriptWidth string `toml:"transcript_width"`
@@ -157,9 +161,8 @@ type ClientConfig struct {
 	HideStaleTaggedChannels bool `toml:"hide_stale_tagged_channels"`
 	StaleTaggedChannelDays  int  `toml:"stale_tagged_channel_days"` // stale threshold in days (default 30)
 	// Columns maps a panel name (see Panels) to the ordered list of column keys
-	// to show in that panel's primary list. An absent or empty entry shows all
-	// of the panel's columns in their natural order — the default that preserves
-	// today's look. A present list both filters (only listed keys survive) and
+	// to show in that panel's primary list. An absent or empty entry shows the
+	// panel's default columns in their natural order. A present list both filters (only listed keys survive) and
 	// reorders (list order wins). Keyed by panel name — like TabKeys — so it
 	// survives panel reordering; unknown/unavailable keys are validated at
 	// startup (see app.ValidateColumns) and ignored. Applied via
@@ -204,20 +207,26 @@ type Config struct {
 	closeOnce sync.Once
 }
 
-// DefaultPanels reproduces the historical fixed tab bar: one panel per tab
-// type, in the original order, named after its type. Mode/Sort are left empty
-// so each panel inherits its tab's global default — nothing changes until the
-// user customizes the list.
+// DefaultPanels is the built-in tab bar: one panel per tab type, named after it,
+// the ones used most first. The "tags" type is left out, but can be added in the
+// config. Mode/Sort are left empty so each panel inherits its tab's global default.
 var DefaultPanels = []Panel{
 	{Name: "feed", Type: "feed"},
 	{Name: "channels", Type: "channels"},
-	{Name: "tags", Type: "tags"},
-	{Name: "playlists", Type: "playlists"},
 	{Name: "search", Type: "search"},
 	{Name: "downloading", Type: "downloading"},
 	{Name: "local", Type: "local"},
 	{Name: "history", Type: "history"},
 	{Name: "activity", Type: "activity"},
+	{Name: "playlists", Type: "playlists"},
+}
+
+// layoutVersion numbers the built-in tab layouts; see upgradeDefaultPanels.
+const layoutVersion = 1
+
+// firstDefaultPanels is the tab bar DefaultPanels had as of layout version 0.
+var firstDefaultPanels = []string{
+	"feed", "channels", "tags", "playlists", "search", "downloading", "local", "history", "activity",
 }
 
 func defaultConfig() *Config {
@@ -251,6 +260,7 @@ func defaultConfig() *Config {
 			// Copy so a config file's [[panels]] decoding (which reuses the slice's
 			// backing array) can't mutate the shared DefaultPanels package var.
 			Panels:                 append([]Panel(nil), DefaultPanels...),
+			LayoutVersion:          layoutVersion,
 			HintMode:               "full",
 			DurationFormat:         "hh:mm:ss",
 			DateFormat:             "dd/mm/yyyy",
@@ -358,9 +368,11 @@ func loadConfigFile(cfg *Config, cfgFile string) error {
 	if err != nil {
 		return fmt.Errorf("LoadFrom read: %w", err)
 	}
+	cfg.LayoutVersion = 0 // for a file from before there was one
 	if err := toml.Unmarshal(data, cfg); err != nil {
 		return fmt.Errorf("LoadFrom unmarshal: %w", err)
 	}
+	upgradeDefaultPanels(cfg)
 	cfg.Keybindings.fillDefaults()
 	var log issueLog
 	applyDerivedDefaults(cfg, &log)

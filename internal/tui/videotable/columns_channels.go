@@ -35,8 +35,8 @@ type HasLatestVideo interface {
 // ChNameCol renders the channel display name at the narrower channel-list width.
 func ChNameCol[T HasChannelInfo]() ColumnDef[T] {
 	return ColumnDef[T]{
-		Col:  etable.NewColumn(KeyChName, "Channel", ColChName),
-		Cell: func(item T, _ int) any { return item.GetChannelName() },
+		Col:  etable.NewColumn(KeyChName, "Channel", ColChName+1),
+		Cell: func(item T, _ int) any { return render.Truncate(item.GetChannelName(), ColChName) },
 	}
 }
 
@@ -74,8 +74,10 @@ func ChBlockedIndicatorCol[T HasBlocked]() ColumnDef[T] {
 func ChLatestDurationCol[T HasLatestVideo]() ColumnDef[T] {
 	w := render.ColDuration
 	return ColumnDef[T]{
-		Col:  etable.NewColumn(KeyDuration, calign("Duration", w), w),
-		Cell: func(item T, _ int) any { return ralign(render.Duration(item.GetLatestVideo().GetDurationSecs()), w) },
+		Col: etable.NewColumn(KeyDuration, calign("Duration", w+1), w+1),
+		Cell: func(item T, _ int) any {
+			return ralign(render.Duration(item.GetLatestVideo().GetDurationSecs()), w) + " "
+		},
 	}
 }
 

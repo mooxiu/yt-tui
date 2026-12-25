@@ -24,7 +24,7 @@ func asSearch(t *testing.T, m tea.Model) Search {
 	return s
 }
 
-func TestSearchEscEntersRecentModeOnlyWithHistory(t *testing.T) {
+func TestSearchEscLeavesInputForRecentMode(t *testing.T) {
 	s := newSearchTab()
 	s.input.Focus()
 	s.recent.queries = []string{"a", "b"}
@@ -39,12 +39,12 @@ func TestSearchEscEntersRecentModeOnlyWithHistory(t *testing.T) {
 		t.Errorf("recent cursor = %d, want 0", got.recent.cursor)
 	}
 
-	// No history → Esc must not enter recent mode (nothing to show).
+	// No history → nothing to select, but the input lets go of the keys all the same.
 	empty := newSearchTab()
 	empty.input.Focus()
 	m2, _ := empty.routeKey(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if asSearch(t, m2).recentMode {
-		t.Error("Esc with no history should stay in input mode")
+	if e := asSearch(t, m2); e.InterceptsInput() || e.recent.cursor != -1 {
+		t.Errorf("Esc with no history: focused %v, cursor %d; want neither", e.InterceptsInput(), e.recent.cursor)
 	}
 }
 
@@ -109,5 +109,46 @@ func TestSearchOnRecentLoadedClampsCursors(t *testing.T) {
 	}
 	if g.histIdx != -1 {
 		t.Errorf("histIdx past end not reset: got %d, want -1", g.histIdx)
+	}
+}
+
+// Opening the tab must leave the keys to the app, or tabbing through gets stuck; the
+// input takes them once asked for, empty.
+func TestSearchOpensWithoutFocus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  tea.KeyPressMsg
+	}{
+		{"filter key", tea.KeyPressMsg{Code: '/', Text: "/"}},
+		{"enter", tea.KeyPressMsg{Code: tea.KeyEnter}},
+	} {
+		for _, queries := range [][]string{nil, {"a", "b"}} {
+			s := newSearchTab()
+			s.height = 20
+			m, _ := s.onRecentLoaded(srchRecentLoadedMsg{queries: queries})
+			s = asSearch(t, m)
+			if s.InterceptsInput() {
+				t.Fatal("a fresh Search tab takes every key")
+			}
+			m, _ = s.routeKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+			if s = asSearch(t, m); s.InterceptsInput() {
+				t.Error("Esc focused the input with nothing selected")
+			}
+			m, _ = s.routeKey(tc.key)
+			if s = asSearch(t, m); !s.InterceptsInput() || s.input.Value() != "" {
+				t.Errorf("%s with %d recent: focused %v, value %q; want an empty focused input",
+					tc.name, len(queries), s.InterceptsInput(), s.input.Value())
+			}
+		}
+	}
+
+	// The recent searches can be picked right away.
+	s := newSearchTab()
+	s.height = 20
+	s.recent.queries = []string{"a", "b"}
+	m, _ := s.routeKey(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m, cmd := asSearch(t, m).routeKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if s = asSearch(t, m); cmd == nil || !s.loading || s.input.Value() != "a" {
+		t.Errorf("down, enter: loading %v, query %q; want the first recent search to run", s.loading, s.input.Value())
 	}
 }

@@ -17,6 +17,7 @@ import (
 type DB struct {
 	sql    *sql.DB
 	latest latestCache
+	videos channelVideosCache
 }
 
 // withTx runs fn inside a transaction, centralizing the BeginTx → defer Rollback
@@ -61,9 +62,9 @@ func New(dataDir string, stripEmojis bool, recommendedMaxAgeDays int) (*DB, erro
 	// Single connection serializes all writes; prevents SQLITE_BUSY from concurrent goroutines.
 	sqlDB.SetMaxOpenConns(1)
 	// synchronous=NORMAL is as safe as FULL against corruption in WAL mode, without
-	// waiting for the disk on every commit. The cache default (2 MB) is far smaller
-	// than a large library's indexes.
-	if _, err := sqlDB.ExecContext(context.Background(), `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON; PRAGMA cache_size=-32768;`); err != nil {
+	// waiting for the disk on every commit. The page cache stays at its default of
+	// 2 MB: the system caches the file as well, so a larger one only took memory.
+	if _, err := sqlDB.ExecContext(context.Background(), `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
 		return nil, fmt.Errorf("New pragma: %w", err)
 	}
 	d := &DB{sql: sqlDB}
