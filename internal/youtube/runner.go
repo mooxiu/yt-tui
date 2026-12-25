@@ -41,21 +41,6 @@ var retrySleep = func(ctx context.Context, d time.Duration) {
 	}
 }
 
-// cookieArgs returns the yt-dlp cookie flags for the configured auth source: an
-// explicit cookies file takes precedence over a browser cookie jar. It is nil
-// when neither is set. Single-sourcing these flags keeps the cookie precedence
-// identical across every yt-dlp invocation (listing, detail, transcript) (L-5).
-func cookieArgs(cfg *config.Config) []string {
-	switch {
-	case cfg.CookiesFile != "":
-		return []string{"--cookies", cfg.CookiesFile}
-	case cfg.Browser != "":
-		return []string{"--cookies-from-browser", cfg.Browser}
-	default:
-		return nil
-	}
-}
-
 // buildArgs builds yt-dlp arguments with an optional upper limit (0 = no limit).
 // Used for requests that intentionally cap results (recommended feed, search, channel-latest).
 func buildArgs(cfg *config.Config, url string, limit int) []string {
@@ -67,7 +52,7 @@ func buildArgs(cfg *config.Config, url string, limit int) []string {
 		"--extractor-args", "youtubetab:approximate_date",
 		"--sleep-requests", "1",
 	}
-	args = append(args, cookieArgs(cfg)...)
+	args = append(args, cfg.CookieArgs()...)
 	if limit > 0 {
 		args = append(args, "--playlist-end", fmt.Sprintf("%d", limit))
 	}
@@ -87,7 +72,7 @@ func buildArgsPage(cfg *config.Config, u string, start int) []string {
 		"--extractor-args", "youtubetab:approximate_date",
 		"--sleep-requests", "1",
 	}
-	args = append(args, cookieArgs(cfg)...)
+	args = append(args, cfg.CookieArgs()...)
 	args = append(args,
 		"--playlist-start", fmt.Sprintf("%d", start),
 		"--playlist-end", fmt.Sprintf("%d", end),

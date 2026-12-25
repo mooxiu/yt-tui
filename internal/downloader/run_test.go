@@ -28,6 +28,13 @@ func newTestDB(t *testing.T) *db.DB {
 	return database
 }
 
+func mustStart(t *testing.T, d *Downloader, v domain.Video, typ DownloadType) {
+	t.Helper()
+	if err := d.Start(v, typ); err != nil {
+		t.Fatalf("Start(%s): %v", v.ID, err)
+	}
+}
+
 // waitEvent drains the event channel until an event of the given kind arrives
 // or the deadline passes.
 func waitEvent(t *testing.T, ch <-chan Event, kind EventKind) Event {
@@ -60,7 +67,7 @@ func TestRunCompletesAndPersists(t *testing.T) {
 	ctx := t.Context()
 	ch := d.Subscribe(ctx)
 
-	d.Start(domain.Video{ID: "v1", Title: "Title", Channel: "Chan", URL: "http://x/v1"}, TypeVideo)
+	mustStart(t, d, domain.Video{ID: "v1", Title: "Title", Channel: "Chan", URL: "http://x/v1"}, TypeVideo)
 
 	ev := waitEvent(t, ch, EventComplete)
 	if ev.FilePath != "/tmp/Chan - Title.mkv" {
@@ -98,7 +105,7 @@ func TestRunPersistsFileSize(t *testing.T) {
 	ctx := t.Context()
 	ch := d.Subscribe(ctx)
 
-	d.Start(domain.Video{ID: "v1", Title: "Title", Channel: "Chan", URL: "http://x/v1"}, TypeVideo)
+	mustStart(t, d, domain.Video{ID: "v1", Title: "Title", Channel: "Chan", URL: "http://x/v1"}, TypeVideo)
 	waitEvent(t, ch, EventComplete)
 
 	lv, ok, err := database.HasLocalVideo(context.Background(), "v1")
@@ -123,7 +130,7 @@ func TestRunFailureCarriesStderr(t *testing.T) {
 	ctx := t.Context()
 	ch := d.Subscribe(ctx)
 
-	d.Start(domain.Video{ID: "boom", URL: "http://x/boom"}, TypeVideo)
+	mustStart(t, d, domain.Video{ID: "boom", URL: "http://x/boom"}, TypeVideo)
 
 	ev := waitEvent(t, ch, EventError)
 	if ev.Err == nil {
@@ -165,7 +172,7 @@ func TestConcurrentDownloadsRespectSemaphore(t *testing.T) {
 
 	const total = 6
 	for i := range total {
-		d.Start(domain.Video{ID: fmt.Sprintf("v%d", i), URL: "http://x"}, TypeVideo)
+		mustStart(t, d, domain.Video{ID: fmt.Sprintf("v%d", i), URL: "http://x"}, TypeVideo)
 	}
 
 	// Let the goroutines pile up against the semaphore, then release them.

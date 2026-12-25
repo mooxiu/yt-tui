@@ -136,12 +136,20 @@ func (d *Downloader) Subscribe(ctx context.Context) <-chan Event {
 	return d.events.subscribe(ctx, eventBufferSize)
 }
 
-// Start enqueues a video download. Idempotent if already queued.
-func (d *Downloader) Start(video domain.Video, dlType DownloadType) {
+// Start enqueues a video download. A download of the same kind still under way is
+// left to finish; one of the other kind is an error, as the queue holds one item per
+// video. An item that failed or completed makes way for the new download.
+func (d *Downloader) Start(video domain.Video, dlType DownloadType) error {
 	d.mu.Lock()
-	if _, ok := d.items[video.ID]; ok {
-		d.mu.Unlock()
-		return
+	if old, ok := d.items[video.ID]; ok {
+		if old.Status == StatusPending || old.Status == StatusActive {
+			d.mu.Unlock()
+			if old.Type != dlType {
+				return fmt.Errorf("the %s is still downloading; wait for it or cancel it first", old.Type)
+			}
+			return nil
+		}
+		d.removeLocked(video.ID)
 	}
 	// Create the cancel func up front so a download that is still queued
 	// (blocked on the semaphore) is cancellable by Remove/Stop.
@@ -159,6 +167,7 @@ func (d *Downloader) Start(video domain.Video, dlType DownloadType) {
 	d.mu.Unlock()
 
 	go d.run(ctx, item)
+	return nil
 }
 
 func (d *Downloader) run(ctx context.Context, item *Item) {
@@ -414,9 +423,7 @@ func (d *Downloader) buildArgs(item *Item) []string {
 		"--newline",
 		"--no-warnings",
 	)
-	if cfg.Browser != "" {
-		args = append(args, "--cookies-from-browser", cfg.Browser)
-	}
+	args = append(args, cfg.CookieArgs()...)
 	args = append(args, item.Video.URL)
 	return args
 }
@@ -457,20 +464,25 @@ func (d *Downloader) emit(ev Event) {
 // Remove cancels and removes a download item by video ID.
 func (d *Downloader) Remove(id string) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.removeLocked(id)
+}
+
+func (d *Downloader) removeLocked(id string) {
 	item, ok := d.items[id]
-	if ok {
-		if item.cancel != nil {
-			item.cancel()
-		}
-		delete(d.items, id)
-		for i, oid := range d.order {
-			if oid == id {
-				d.order = append(d.order[:i], d.order[i+1:]...)
-				break
-			}
+	if !ok {
+		return
+	}
+	if item.cancel != nil {
+		item.cancel()
+	}
+	delete(d.items, id)
+	for i, oid := range d.order {
+		if oid == id {
+			d.order = append(d.order[:i], d.order[i+1:]...)
+			break
 		}
 	}
-	d.mu.Unlock()
 }
 
 // Clear dismisses every queued item (cancel-if-active). It is the bulk form of

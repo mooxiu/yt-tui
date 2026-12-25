@@ -29,3 +29,18 @@ func (c *DaemonConfig) SponsorBlockArg() string {
 	}
 	return out.String()
 }
+
+// CookieArgs returns the yt-dlp cookie flags for the configured auth source: an
+// explicit cookies file takes precedence over a browser cookie jar. It is nil when
+// neither is set. Single-sourcing these flags keeps the cookie precedence identical
+// across every yt-dlp invocation (listing, detail, transcript, download) (L-5).
+func (c *DaemonConfig) CookieArgs() []string {
+	switch {
+	case c.CookiesFile != "":
+		return []string{"--cookies", c.CookiesFile}
+	case c.Browser != "":
+		return []string{"--cookies-from-browser", c.Browser}
+	default:
+		return nil
+	}
+}

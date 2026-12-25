@@ -480,6 +480,13 @@ func (r Root) handleBroadcast(msg tea.Msg) (Root, tea.Cmd) {
 }
 
 func (r Root) View() tea.View {
+	if r.width == 0 {
+		// The size isn't known yet. Without one a table renders all of its rows, which
+		// takes seconds for a full feed, all for a frame nobody gets to see.
+		v := tea.NewView("")
+		v.AltScreen = true
+		return v
+	}
 	tabBar := r.tabBar.Render()
 	status := r.statusBar.Render()
 	contentH := r.height - lipgloss.Height(tabBar) - lipgloss.Height(status)

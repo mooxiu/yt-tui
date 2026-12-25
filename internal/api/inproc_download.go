@@ -15,8 +15,7 @@ func (p *InProc) Enqueue(ctx context.Context, video domain.Video, audioOnly bool
 	if audioOnly {
 		dlType = downloader.TypeAudio
 	}
-	p.dl.Start(video, dlType)
-	return nil
+	return p.dl.Start(video, dlType) //nolint:wrapcheck // shown to the user as is
 }
 
 func (p *InProc) CancelDownload(ctx context.Context, videoID string) error {

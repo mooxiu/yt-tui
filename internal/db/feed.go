@@ -243,21 +243,31 @@ func (d *DB) pruneRecommendedFeed(maxDays int) error {
 		return fmt.Errorf("pruneRecommendedFeed delete details: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM feed_cache WHERE feed='recommended' AND video_id IN (
-			SELECT id FROM videos WHERE upload_date != '' AND upload_date < ?
+		DELETE FROM feed_cache WHERE feed='recommended' AND EXISTS (
+			SELECT 1 FROM videos v
+			WHERE v.id = feed_cache.video_id AND v.upload_date != '' AND v.upload_date < ?
 		)
 	`, cutoff); err != nil {
 		return fmt.Errorf("pruneRecommendedFeed delete cache: %w", err)
 	}
 	// Orphan sweep: the videos table itself was never pruned, so aged-out rows
 	// with no remaining reference anywhere accumulated forever. Safe now that
-	// the feed_cache rows above (this round's only referrer) are gone.
+	// the feed_cache rows above (this round's only referrer) are gone. What the user
+	// watched, hid or left half-way counts as a reference: History rows and resume
+	// positions would go with the video, via ON DELETE CASCADE. The channels' videos
+	// come off first, by index alone, as they are nearly all there is; the "+" keeps
+	// SQLite from starting with the date instead, which rules out next to nothing.
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM videos WHERE upload_date != '' AND upload_date < ?
+		DELETE FROM videos WHERE id IN (
+			SELECT id FROM videos EXCEPT SELECT video_id FROM channel_videos
+		)
+		AND +upload_date != '' AND +upload_date < ?
 		AND id NOT IN (SELECT video_id FROM feed_cache)
-		AND id NOT IN (SELECT video_id FROM channel_videos)
 		AND id NOT IN (SELECT video_id FROM collection_videos)
 		AND id NOT IN (SELECT id FROM local_videos)
+		AND id NOT IN (SELECT video_id FROM history WHERE video_id IS NOT NULL)
+		AND id NOT IN (SELECT video_id FROM video_positions)
+		AND id NOT IN (SELECT video_id FROM hidden_rec_videos)
 	`, cutoff); err != nil {
 		return fmt.Errorf("pruneRecommendedFeed orphan sweep: %w", err)
 	}

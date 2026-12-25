@@ -19,7 +19,7 @@ func TestStopJoinsQueuedGoroutine(t *testing.T) {
 	for range cap(d.semaphore) {
 		d.semaphore <- struct{}{}
 	}
-	d.Start(domain.Video{ID: "v1", URL: "http://example/v1"}, TypeVideo)
+	mustStart(t, d, domain.Video{ID: "v1", URL: "http://example/v1"}, TypeVideo)
 
 	done := make(chan struct{})
 	go func() {

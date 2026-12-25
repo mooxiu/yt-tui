@@ -78,8 +78,12 @@ func TestMigrateUnversionedUpstream(t *testing.T) {
 	if err != nil || !in {
 		t.Fatalf("Watch Later missing: %v, %v", in, err)
 	}
+	want, err := latestSchemaVersion()
+	if err != nil {
+		t.Fatal(err)
+	}
 	version, err := db.SchemaVersion(ctx)
-	if err != nil || version != 2 {
+	if err != nil || version != want {
 		t.Fatalf("version=%d, err=%v", version, err)
 	}
 	if err := db.migrate(); err != nil {

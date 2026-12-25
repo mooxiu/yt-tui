@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,9 +94,15 @@ func (d *DB) migrate() error {
 		// migration sequence. Reconcile their baseline-equivalent schema.
 		current = 1
 	}
+	announced := false
 	for _, m := range ms {
 		if m.version <= current {
 			continue
+		}
+		if current > 0 && !announced {
+			// Nothing is on screen yet, and a large library takes a while.
+			fmt.Fprintln(os.Stderr, "Upgrading the database, this can take a few seconds…")
+			announced = true
 		}
 		if err := d.applyMigration(ctx, m); err != nil {
 			return err

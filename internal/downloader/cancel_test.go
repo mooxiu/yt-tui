@@ -19,7 +19,7 @@ func TestQueuedDownloadIsCancellable(t *testing.T) {
 		d.semaphore <- struct{}{}
 	}
 
-	d.Start(domain.Video{ID: "v1", URL: "http://example/v1"}, TypeVideo)
+	mustStart(t, d, domain.Video{ID: "v1", URL: "http://example/v1"}, TypeVideo)
 
 	d.mu.RLock()
 	it, ok := d.items["v1"]

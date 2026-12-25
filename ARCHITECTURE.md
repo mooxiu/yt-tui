@@ -232,7 +232,14 @@ from "fetched, empty").
 A thin wrapper over a single SQLite file (`DataDir/yt-tui.db`) using
 `modernc.org/sqlite` (pure Go, no CGo). The connection is opened with
 `SetMaxOpenConns(1)` so all access serialises through one connection, plus
-`PRAGMA journal_mode=WAL`, `busy_timeout=5000`, and `foreign_keys=ON`.
+`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`,
+`foreign_keys=ON`, and a 32 MB page cache.
+
+One connection means a slow query holds up everything else, and startup
+maintenance runs before the first frame, so neither may walk a whole library
+(hundreds of thousands of videos). `channel_videos.upload_date` is a copy of the
+video's date, kept by triggers, that makes "the newest videos of a channel" an
+index lookup; query by it rather than joining `videos` to sort.
 
 The schema is managed by **versioned migrations**. `internal/db/migrations/`
 holds `NNNN_description.sql` files whose numeric prefix is the target schema
@@ -257,7 +264,7 @@ next `NNNN_*.sql` file rather than recreating the database. (`DB.SchemaVersion`
 reads the stamp back; the `meta` table separately holds a `video_details_cache`
 column fingerprint that auto-clears that cache when its columns change.) Startup
 maintenance also reconciles downloads against files on disk and prunes stale
-rows.
+rows, except those of videos the user watched, hid or left half-way.
 
 | Table | Purpose |
 | --- | --- |

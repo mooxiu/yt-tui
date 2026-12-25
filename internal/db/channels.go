@@ -26,6 +26,9 @@ func (d *DB) execByChannelID(ctx context.Context, label, query string, args ...a
 func (d *DB) SaveChannelVideos(ctx context.Context, channelID string, videos []domain.Video) error {
 	return d.withTx(ctx, "SaveChannelVideos", func(tx *sql.Tx) error {
 		for _, v := range videos {
+			if v.ChannelID == "" { // a channel's own listing leaves it out
+				v.ChannelID = channelID
+			}
 			if err := upsertVideoTx(ctx, tx, v); err != nil {
 				return fmt.Errorf("SaveChannelVideos upsert video: %w", err)
 			}
@@ -111,7 +114,7 @@ func (d *DB) GetChannelVideos(ctx context.Context, channelID string) ([]domain.V
 		FROM channel_videos cv
 		JOIN videos v ON v.id = cv.video_id
 		WHERE cv.channel_id = ?
-		ORDER BY v.upload_date DESC
+		ORDER BY cv.upload_date DESC, cv.video_id DESC
 	`, scanVideoRow, channelID)
 	if err != nil {
 		return nil, fmt.Errorf("GetChannelVideos: %w", err)
