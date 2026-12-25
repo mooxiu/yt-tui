@@ -65,7 +65,8 @@ have.
 
 - Recommended feed and subscriptions feed (via your browser's YouTube cookies) —
   your subscription list is pulled from your account automatically on launch and
-  kept in sync as you subscribe/unsubscribe on YouTube
+  kept in sync as you subscribe/unsubscribe on YouTube. The subscriptions feed shows
+  the newest 5000 videos; open a channel for its full list
 - A unified **Channels** view: subscribed, recommended, blocked, and stale
   channels, each with its latest video shown inline
 - **Tags** view — organize channels with your own tags and browse by tag
@@ -286,8 +287,9 @@ current panel are offered.
 | `T` | Tag the channel |
 | `m` | Toggle the panel's source mode (e.g. All videos ↔ Channels) |
 | `M` | Open the panel view/mode picker |
-| `r` | Refresh current tab |
-| `R` | Force full re-fetch of all subscribed channels |
+| `r` | In the channel list: sync subscriptions from YouTube and fetch each subscribed channel's latest videos. In a channel: fetch its latest videos |
+| `R` | Same, but re-fetch every video (slow with many channels) |
+| `Esc` | Stop a running channel-list refresh |
 
 ### Detail & transcript overlay
 

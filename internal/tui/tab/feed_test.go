@@ -254,3 +254,32 @@ func TestFeedLoadCmdsAddressedToOwnerTab(t *testing.T) {
 		}
 	}
 }
+
+// Polls mostly bring the list already on screen; that must not rebuild the table,
+// nor undo an unsubscribe still on its way to the backend.
+func TestFeedPollIgnoresUnchangedVideos(t *testing.T) {
+	poll := func() feedSubLoadedMsg {
+		return feedSubLoadedMsg{videos: []domain.Video{
+			{ID: "v2", ChannelID: "c2", Channel: "Two", UploadDate: "20250102", ViewCount: 1},
+			{ID: "v1", ChannelID: "c1", Channel: "One", UploadDate: "20250101", ViewCount: 9},
+		}}
+	}
+	f := NewFeed(context.Background(), &fakeBackend{}, testKeys(), false, FeedOpts{Mode: "subscribed", Sort: "views"})
+	f, _ = updateFeed(f, sized(80, 24))
+	f, _ = updateFeed(f, poll())
+	f, _ = updateFeed(f, tea.KeyPressMsg{Text: "u"})
+	if f.feed.Len() != 1 {
+		t.Fatalf("setup: %d videos after unsubscribing, want 1", f.feed.Len())
+	}
+	f, _ = updateFeed(f, poll())
+	if f.feed.Len() != 1 {
+		t.Error("an unchanged poll brought the unsubscribed channel back")
+	}
+
+	changed := poll()
+	changed.videos = append(changed.videos, domain.Video{ID: "v0", ChannelID: "c2", UploadDate: "20240101"})
+	f, _ = updateFeed(f, changed)
+	if f.feed.Len() != 3 {
+		t.Errorf("a changed poll shows %d videos, want 3", f.feed.Len())
+	}
+}

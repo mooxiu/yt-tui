@@ -1,8 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/EugeneShtoka/yt-tui/internal/debug"
@@ -59,6 +61,10 @@ func newBackfillScheduler(repo backfillRepo, source backfillSource, latestN late
 // the latest latestN, mirroring the drill-in auto-refresh. Fresh channels are
 // skipped. staleAfter <= 0 treats every fully-crawled channel as stale.
 //
+// The channels waiting longest go first, so that runs cut short don't leave the
+// same ones out every time. The deep crawl can take hours, so it is paused after a
+// quarter of staleAfter (<= 0: never) for the caller to run the next refresh.
+//
 // Best-effort and paced: each per-channel error is logged and the sweep
 // continues, and delay is slept between fetches to avoid hammering yt-dlp.
 // Honors ctx cancellation. Returns the number of channels fetched.
@@ -88,6 +94,13 @@ func (b *backfillScheduler) Run(ctx context.Context, latestN int, staleAfter, de
 		}
 	}
 
+	slices.SortStableFunc(staleRefresh, func(a, b *domain.Channel) int {
+		return cmp.Compare(a.VideosRefreshedAt, b.VideosRefreshedAt)
+	})
+	slices.SortStableFunc(fullCrawl, func(a, b *domain.Channel) int {
+		return cmp.Compare(a.ResumeOffset(), b.ResumeOffset())
+	})
+
 	fetched := 0
 	// Stale latest-N refreshes first: cheap single calls that keep already-loaded
 	// channels current before the potentially long full crawls begin.
@@ -108,7 +121,7 @@ func (b *backfillScheduler) Run(ctx context.Context, latestN int, staleAfter, de
 	}
 	// Then round-robin the full crawls one page per channel per rotation, so a
 	// single huge channel can't head-of-line-block the rest.
-	return fetched + b.roundRobinFullCrawl(ctx, fullCrawl, delay), nil
+	return fetched + b.roundRobinFullCrawl(ctx, fullCrawl, staleAfter/4, delay), nil
 }
 
 // roundRobinFullCrawl crawls each channel's back-catalog breadth-first — one page
@@ -118,11 +131,13 @@ func (b *backfillScheduler) Run(ctx context.Context, latestN int, staleAfter, de
 // every saved page so an interrupted sweep continues where it left off next run
 // rather than restarting from the top. A channel leaves the rotation once fully
 // crawled (a short final page → stamped complete) or on a page error (best-effort,
-// logged; its offset is preserved for retry). Honors ctx cancellation and paces
-// yt-dlp calls by delay. Returns the number of channels fully crawled.
+// logged; its offset is preserved for retry). Honors ctx cancellation, paces
+// yt-dlp calls by delay and stops once budget (<= 0: unlimited) is used up.
+// Returns the number of channels fully crawled.
 //
 //nolint:gocognit // one rotation loop: resume offset, page, persist, retire — split it and the invariants scatter
-func (b *backfillScheduler) roundRobinFullCrawl(ctx context.Context, channels []*domain.Channel, delay time.Duration) int {
+func (b *backfillScheduler) roundRobinFullCrawl(ctx context.Context, channels []*domain.Channel, budget, delay time.Duration) int {
+	started := time.Now()
 	type cursor struct {
 		ch      *domain.Channel
 		start   int
@@ -180,7 +195,7 @@ func (b *backfillScheduler) roundRobinFullCrawl(ctx context.Context, channels []
 				// simply retries — cheap and paced, and far better than silent data loss.
 				debug.Log("ChannelService.BackfillSubscribed: %s empty first page, deferring completion", cur.ch.ID)
 			}
-			if !sleepPaced(ctx, delay) {
+			if !sleepPaced(ctx, delay) || (budget > 0 && time.Since(started) >= budget) {
 				return completed
 			}
 		}

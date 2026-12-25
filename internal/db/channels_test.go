@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/EugeneShtoka/yt-tui/internal/domain"
 )
@@ -361,5 +363,41 @@ func TestSetChannelFetchOffset(t *testing.T) {
 	}
 	if ch := getCh(); !ch.FullyCrawled() || ch.ResumeOffset() != 0 {
 		t.Errorf("after complete: FullyCrawled=%v ResumeOffset=%d, want true/0", ch.FullyCrawled(), ch.ResumeOffset())
+	}
+}
+
+// Both ways of finding the newest videos — by channel and by date — must agree
+// with sorting everything, and stop at the cap.
+func TestGetAllChannelVideosCapsToNewest(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	video := func(ch string, i int) domain.Video {
+		date := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("20060102")
+		return domain.Video{ID: fmt.Sprintf("%s-%05d", ch, i), Title: ch, ChannelID: ch, UploadDate: date}
+	}
+	const perChannel = 3000
+	for _, ch := range []string{"a", "b", "c", "d", "e", "f"} {
+		videos := make([]domain.Video, perChannel)
+		for i := range videos {
+			videos[i] = video(ch, i)
+		}
+		if err := d.SaveChannelVideos(ctx, ch, videos); err != nil {
+			t.Fatalf("SaveChannelVideos: %v", err)
+		}
+	}
+	for _, chs := range [][]string{{"a"}, {"a", "b"}, {"a", "b", "c", "d", "e"}} { // whole; by channel; by date
+		got, err := d.GetAllChannelVideos(ctx, chs)
+		if err != nil {
+			t.Fatalf("GetAllChannelVideos(%v): %v", chs, err)
+		}
+		if want := min(maxChannelVideos, perChannel*len(chs)); len(got) != want {
+			t.Fatalf("%v: got %d videos, want %d", chs, len(got), want)
+		}
+		for i, v := range got {
+			want := video(chs[len(chs)-1-i%len(chs)], perChannel-1-i/len(chs))
+			if v != (domain.Video{ID: want.ID, Title: want.Title, ChannelID: want.ChannelID, UploadDate: want.UploadDate, URL: v.URL}) {
+				t.Fatalf("%v: video %d = %+v, want %+v", chs, i, v, want)
+			}
+		}
 	}
 }

@@ -3,12 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/EugeneShtoka/yt-tui/internal/debug"
 	"github.com/EugeneShtoka/yt-tui/internal/domain"
-	"github.com/EugeneShtoka/yt-tui/internal/domain/channels"
 	"github.com/EugeneShtoka/yt-tui/internal/domain/feed"
 )
 
@@ -62,6 +62,11 @@ type ChannelService struct {
 	source   ChannelSource
 	ytAPI    atomic.Pointer[YTAPIClient] // nil until InitYTClient is called
 	backfill *backfillScheduler
+
+	// subsMu orders writes to the subscription list; subsEdits counts the ones the
+	// user made, so a sync can tell that the list it fetched is already outdated.
+	subsMu    sync.Mutex
+	subsEdits int
 }
 
 func NewChannelService(repo ChannelRepo, source ChannelSource) *ChannelService {
@@ -74,22 +79,50 @@ func NewChannelService(repo ChannelRepo, source ChannelSource) *ChannelService {
 
 func (s *ChannelService) SetYTAPI(client YTAPIClient) { s.ytAPI.Store(&client) }
 
-// SubscribedChannels fetches the YT channel list, merges with locally-added
-// channels, persists the result, and returns the merged list.
+// SubscribedChannels fetches the YT channel list, reconciles the stored one with
+// it (see ChannelRepo.SaveSubscribedChannels: local subscriptions are kept,
+// channels no longer subscribed on YouTube go), and returns the stored result.
+//
+// Only the fetched channels may be handed to the repo. Everything it is given is
+// saved as a YouTube subscription, so passing the stored ones along would turn
+// local subscriptions into YouTube ones and keep unsubscribed channels forever.
 func (s *ChannelService) SubscribedChannels(ctx context.Context) ([]domain.Channel, error) {
+	s.subsMu.Lock()
+	edits := s.subsEdits
+	s.subsMu.Unlock()
 	ytChannels, err := s.source.SubscribedChannels(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("SubscribedChannels: %w", err)
 	}
-	existing, err := s.repo.GetSubscribedChannels(ctx)
+	if err = s.saveSynced(ctx, ytChannels, edits); err != nil {
+		return nil, fmt.Errorf("SubscribedChannels: %w", err)
+	}
+	subs, err := s.repo.GetSubscribedChannels(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("SubscribedChannels: %w", err)
 	}
-	merged := channels.Sync(existing, ytChannels)
-	if err := s.repo.SaveSubscribedChannels(ctx, merged); err != nil {
-		debug.Log("ChannelService.SubscribedChannels: save: %v", err)
+	return subs, nil
+}
+
+// saveSynced stores a fetched subscription list, unless the user subscribed or
+// unsubscribed since edits was read: the list may predate that change and would
+// revert it, so it is left to the next sync.
+func (s *ChannelService) saveSynced(ctx context.Context, ytChannels []domain.Channel, edits int) error {
+	s.subsMu.Lock()
+	defer s.subsMu.Unlock()
+	if s.subsEdits != edits {
+		debug.Log("ChannelService.SubscribedChannels: subscriptions changed during the fetch; not saving it")
+		return nil
 	}
-	return merged, nil
+	return s.repo.SaveSubscribedChannels(ctx, ytChannels) //nolint:wrapcheck // the one caller wraps
+}
+
+// editSubs runs a user-made change to the stored subscriptions.
+func (s *ChannelService) editSubs(change func() error) error {
+	s.subsMu.Lock()
+	defer s.subsMu.Unlock()
+	s.subsEdits++
+	return change()
 }
 
 // Subscribe adds a channel subscription. Local channels are stored in DB only;
@@ -104,16 +137,28 @@ func (s *ChannelService) Subscribe(ctx context.Context, ch domain.Channel) error
 			return fmt.Errorf("Subscribe: %w", err)
 		}
 	}
-	if err := s.repo.AddSubscribedChannel(ctx, ch); err != nil {
+	if err := s.editSubs(func() error { return s.repo.AddSubscribedChannel(ctx, ch) }); err != nil {
 		return fmt.Errorf("Subscribe: %w", err)
 	}
 	return nil
 }
 
-// Unsubscribe removes a channel subscription. Routes local/remote based on
-// ch.IsLocal — the caller already has the full channel object.
+// Unsubscribe removes a channel subscription, on YouTube too unless it is a local
+// one. The stored row decides which it is: a caller acting on a video row knows
+// the channel's ID and name only.
 func (s *ChannelService) Unsubscribe(ctx context.Context, ch domain.Channel) error {
-	if !ch.IsLocal {
+	subs, err := s.repo.GetSubscribedChannels(ctx)
+	if err != nil {
+		return fmt.Errorf("Unsubscribe: %w", err)
+	}
+	isLocal := ch.IsLocal
+	for i := range subs {
+		if subs[i].ID == ch.ID {
+			isLocal = subs[i].IsLocal
+			break
+		}
+	}
+	if !isLocal {
 		ytAPI := s.ytAPI.Load()
 		if ytAPI == nil {
 			return domain.ErrYTNotInitialized
@@ -121,10 +166,9 @@ func (s *ChannelService) Unsubscribe(ctx context.Context, ch domain.Channel) err
 		if err := (*ytAPI).Unsubscribe(ctx, ch.ID); err != nil {
 			return fmt.Errorf("Unsubscribe: %w", err)
 		}
-	} else {
-		if err := s.repo.RemoveSubscribedChannel(ctx, ch.ID); err != nil {
-			return fmt.Errorf("Unsubscribe: %w", err)
-		}
+	}
+	if err := s.editSubs(func() error { return s.repo.RemoveSubscribedChannel(ctx, ch.ID) }); err != nil {
+		return fmt.Errorf("Unsubscribe: %w", err)
 	}
 	if err := s.repo.DeleteChannelVideos(ctx, ch.ID); err != nil {
 		return fmt.Errorf("Unsubscribe: %w", err)
@@ -155,7 +199,7 @@ func (s *ChannelService) BlockedChannels(ctx context.Context) ([]domain.Channel,
 // the block invariant (rejecting a subscribe on a blocked channel with
 // domain.ErrChannelBlocked).
 func (s *ChannelService) SetChannelState(ctx context.Context, channelID string, state domain.SubscriptionState) error {
-	if err := s.repo.SetChannelState(ctx, channelID, state); err != nil {
+	if err := s.editSubs(func() error { return s.repo.SetChannelState(ctx, channelID, state) }); err != nil {
 		return fmt.Errorf("SetChannelState: %w", err)
 	}
 	return nil

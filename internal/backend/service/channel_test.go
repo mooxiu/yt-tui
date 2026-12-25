@@ -409,15 +409,12 @@ func TestChannelServiceSubscribedChannelsPropagatesRepoError(t *testing.T) {
 	}
 }
 
-func TestChannelServiceSubscribedChannelsSaveErrorIsNonFatal(t *testing.T) {
-	repo := &fakeChannelRepo{saveErr: errors.New("disk full")}
+func TestChannelServiceSubscribedChannelsPropagatesSaveError(t *testing.T) {
+	sentinel := errors.New("disk full")
 	src := fakeChannelSource{subs: []domain.Channel{{ID: "c1"}}}
-	got, err := NewChannelService(repo, src).SubscribedChannels(context.Background())
-	if err != nil {
-		t.Fatalf("save error should be non-fatal, got %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("want 1 channel, got %d", len(got))
+	_, err := NewChannelService(&fakeChannelRepo{saveErr: sentinel}, src).SubscribedChannels(context.Background())
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("want sentinel error, got %v", err)
 	}
 }
 
@@ -638,5 +635,33 @@ func TestChannelServiceLatestNWritesOnlyFetched(t *testing.T) {
 	}
 	if !reflect.DeepEqual(repo.savedPages, [][]domain.Video{fresh}) {
 		t.Errorf("saved %v, want only %v", repo.savedPages, fresh)
+	}
+}
+
+// Refreshes start with the channel waiting longest, so runs that never get through
+// the list still reach all of it.
+func TestChannelServiceBackfillRefreshesOldestFirst(t *testing.T) {
+	repo := &fakeChannelRepo{}
+	for id, at := range map[string]int64{"newer": 300, "oldest": 100, "older": 200} {
+		repo.subs = append(repo.subs, domain.Channel{ID: id, URL: "u", FetchedVideos: domain.FetchOffsetComplete, VideosRefreshedAt: at})
+	}
+	src := &recordingSource{}
+	if _, err := NewChannelService(repo, src).BackfillSubscribed(context.Background(), 5, time.Hour, 0); err != nil {
+		t.Fatalf("BackfillSubscribed: %v", err)
+	}
+	if want := []string{"oldest", "older", "newer"}; !reflect.DeepEqual(src.latest, want) {
+		t.Errorf("refresh order = %v, want %v", src.latest, want)
+	}
+}
+
+// A deep crawl gives way to the next refresh, having made some progress.
+func TestChannelServiceBackfillPausesLongCrawl(t *testing.T) {
+	repo := &fakeChannelRepo{subs: []domain.Channel{{ID: "big", URL: "u"}}}
+	src := &pagedResumeSource{pages: 1_000_000}
+	if _, err := NewChannelService(repo, src).BackfillSubscribed(context.Background(), 5, 40*time.Millisecond, time.Millisecond); err != nil {
+		t.Fatalf("BackfillSubscribed: %v", err)
+	}
+	if n := len(repo.fetchOffsets); n == 0 || repo.fetchOffsets[n-1] == domain.FetchOffsetComplete {
+		t.Errorf("offsets = %v, want progress but no completion", repo.fetchOffsets)
 	}
 }

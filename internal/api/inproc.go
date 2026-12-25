@@ -84,8 +84,8 @@ func NewInProc(database *db.DB, yt *youtube.Client, dl *downloader.Downloader, c
 // subscriptions, backfills/refreshes channel videos, fetches full details
 // (correcting approximate upload dates) and caches thumbnails for subscribed and
 // recommended videos. It returns immediately; the pass runs in its own goroutine,
-// then repeats every RefreshMinutes, until ctx is canceled. Call once per
-// process, after construction. Pair with WaitEnrichment at shutdown.
+// then repeats (see refreshCycle) until ctx is canceled. Call once per process,
+// after construction. Pair with WaitEnrichment at shutdown.
 func (p *InProc) StartBackgroundEnrichment(ctx context.Context) {
 	// One-time migration: re-crop thumbnails cached before cropping moved to store
 	// time, so the (now crop-free) render path shows clean images. Marker-guarded,
@@ -116,38 +116,58 @@ func (p *InProc) StartBackgroundEnrichment(ctx context.Context) {
 	// enrichDone lets shutdown join this goroutine (WaitEnrichment) so no
 	// background DB write races database.Close().
 	//
-	// After the initial pass the goroutine repeats it every RefreshMinutes
-	// (the same knob that gates staleness): each tick re-syncs subscriptions and
-	// re-runs the stale-refresh, so a channel not updated within the window has its
-	// latest videos pulled without the user reopening the app. Both passes are
-	// resumable/idempotent, so a tick that fires while nothing is stale is cheap.
+	// After the initial pass the goroutine repeats it: each cycle re-syncs
+	// subscriptions and refreshes the channels not updated for RefreshMinutes, so
+	// their latest videos come in without the user reopening the app. The enricher
+	// gets the rest of the cycle only: with a large library it has weeks of work, and
+	// would otherwise keep the next refresh from ever starting. Both are resumable.
 	p.enrichDone = make(chan struct{})
 	go func() {
 		defer close(p.enrichDone)
-		pass := func() {
-			p.backfillSubscribed(ctx)
-			if e != nil {
-				e.Run(ctx)
-			}
-		}
-		pass()
-		// Snapshot under the config lock: this runs on the background goroutine,
-		// concurrently with a possible mid-session profile import (H-1).
-		interval := time.Duration(p.cfg.DaemonSnapshot().RefreshMinutes) * time.Minute
-		if interval <= 0 {
-			return // no cadence configured; the one-shot pass above is all we do
-		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
 		for {
+			start := time.Now()
+			p.backfillSubscribed(ctx)
+			// Snapshot under the config lock: this runs on the background goroutine,
+			// concurrently with a possible mid-session profile import (H-1).
+			cycle := refreshCycle(time.Duration(p.cfg.DaemonSnapshot().RefreshMinutes) * time.Minute)
+			if e != nil {
+				e.Run(ctx, enrichUntil(start, time.Now(), cycle))
+			}
+			if cycle <= 0 {
+				return // no cadence configured; the one-shot pass above is all we do
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
-				pass()
+			case <-time.After(time.Until(start.Add(cycle))):
 			}
 		}
 	}()
+}
+
+// refreshCycle is how often the background pass looks for channels due a refresh,
+// given how old they may get. Channels become due at different times — refreshing
+// hundreds of them takes a good part of an hour — so looking only once per
+// interval would leave most until the time after, at almost twice the age.
+func refreshCycle(interval time.Duration) time.Duration {
+	return max(interval/4, min(interval, 5*time.Minute))
+}
+
+// minEnrichTime is what the enricher gets even when refreshing used up the cycle,
+// so that neither can keep the other from running.
+const minEnrichTime = 5 * time.Minute
+
+// enrichUntil is when the enricher has to stop in a cycle begun at start: when the
+// next one is due. Zero means no limit, there being no next cycle.
+func enrichUntil(start, now time.Time, cycle time.Duration) time.Time {
+	if cycle <= 0 {
+		return time.Time{}
+	}
+	until := start.Add(cycle)
+	if earliest := now.Add(minEnrichTime); until.Before(earliest) {
+		return earliest
+	}
+	return until
 }
 
 // WaitEnrichment blocks until every background goroutine this InProc owns has

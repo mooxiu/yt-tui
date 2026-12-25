@@ -112,6 +112,7 @@ type Channels struct {
 	chLatest     map[string]domain.Video
 	sortedChs    []domain.Channel // cached sorted+view-filtered slice, rebuilt on mutation
 	loading      bool
+	refresh      chListRefresh // manual refresh of the whole list (channels_refresh.go)
 	sort         sortState
 	spinnerFrame string
 
@@ -204,7 +205,9 @@ func (t Channels) SelectedVideo() (domain.Video, bool) {
 	}
 	return domain.Video{}, false
 }
-func (t Channels) Loading() bool { return t.loading || t.chVidLoad.inFlight() }
+func (t Channels) Loading() bool {
+	return t.loading || t.refresh.active() || t.chVidLoad.inFlight()
+}
 
 // WithListBorderDimmed fades the list frame while a focused info panel sits over
 // it (satisfies the app.listDimmable seam; replaces the styles.ListBorderDimmed
@@ -217,7 +220,7 @@ func (t Channels) ShortHelp() []key.Binding {
 	if t.inDetail() {
 		return []key.Binding{t.keys.Play, t.keys.Refresh, t.keys.ForceRefresh, t.keys.Left}
 	}
-	return []key.Binding{t.keys.DrillDown, t.keys.RenameChannel, t.keys.TagChannel, t.keys.Unsubscribe, t.keys.Block, t.keys.PanelMode, t.keys.SortChord}
+	return []key.Binding{t.keys.DrillDown, t.keys.Refresh, t.keys.RenameChannel, t.keys.TagChannel, t.keys.Unsubscribe, t.keys.Block, t.keys.PanelMode, t.keys.SortChord}
 }
 func (t Channels) InterceptsInput() bool { return t.editInput.Focused() || t.picker.isOpen() }
 
@@ -256,24 +259,22 @@ func (t Channels) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.setChVidNavRows()
 
 	case tuipkg.UnsubscribeResultMsg:
-		if m.Err != nil {
-			t.subs.Subscribe(m.Channel)
-			t.rebuildAndSetChNav()
-		}
+		t.onUnsubscribeResult(m)
 
 	case tuipkg.BlockChannelResultMsg:
-		// Revert the optimistic transition on failure by restoring the original
-		// channel value (state + blocked) carried in the message.
-		if m.Err != nil {
-			t.subs.Set(m.Channel)
-			t.rebuildAndSetChNav()
-		}
+		t.onBlockResult(m)
 
 	case chVideosCachedMsg:
 		return t.onChVideosCached(m)
 
 	case chVideosFetchedMsg:
 		return t.onChVideosFetched(m)
+
+	case chSubsSyncedMsg:
+		return t.onChSubsSynced(m)
+
+	case chRefreshedMsg:
+		return t.onChRefreshed(m)
 
 	case tuipkg.PollTickMsg:
 		// Root drives the cadence; reload whatever this tab is showing. In the
@@ -295,6 +296,30 @@ func (t Channels) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return t.handleKey(m)
 	}
 	return t, nil
+}
+
+// onUnsubscribeResult puts the channel back when the unsubscribe failed; the tab
+// removed it optimistically.
+func (t *Channels) onUnsubscribeResult(m tuipkg.UnsubscribeResultMsg) {
+	if m.Err == nil {
+		t.refresh.drop(m.Channel.ID)
+		return
+	}
+	t.subs.Subscribe(m.Channel)
+	t.rebuildAndSetChNav()
+}
+
+// onBlockResult reverts the optimistic transition on failure by restoring the
+// original channel value (state + blocked) carried in the message.
+func (t *Channels) onBlockResult(m tuipkg.BlockChannelResultMsg) {
+	if m.Err == nil {
+		if m.Block {
+			t.refresh.drop(m.Channel.ID)
+		}
+		return
+	}
+	t.subs.Set(m.Channel)
+	t.rebuildAndSetChNav()
 }
 
 // setChNavRows rebuilds the channel-list table's rows from the sorted slice.
@@ -429,6 +454,12 @@ func (t Channels) handleKeyList(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.SortChord):
 		t.sort.chordActive = true
 		return t, nil
+	case key.Matches(msg, keys.Refresh):
+		return t.startListRefresh(false)
+	case key.Matches(msg, keys.ForceRefresh):
+		return t.startListRefresh(true)
+	case key.Matches(msg, keys.Escape) && t.refresh.active():
+		return t.stopListRefresh()
 	}
 
 	// Everything else operates on the highlighted channel.
@@ -654,6 +685,6 @@ func (t Channels) emptyViewText() string {
 	case srcStale:
 		return "No stale tagged channels."
 	default:
-		return "No subscribed channels."
+		return "No subscribed channels. Press " + t.keys.Refresh.Help().Key + " to sync them from YouTube."
 	}
 }

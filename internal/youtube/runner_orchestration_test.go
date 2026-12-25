@@ -319,3 +319,25 @@ func TestClientVideoDetailsSurfacesStderr(t *testing.T) {
 		t.Fatalf("want error containing stderr text, got %v", err)
 	}
 }
+
+// Channels missing from the subscription list get unsubscribed locally, so a run
+// that failed after printing some of them must not pass for the whole list.
+func TestSubscribedChannelsRejectsPartialList(t *testing.T) {
+	var exit error
+	var gotArgs []string
+	c := &Client{cfg: &config.Config{}, runner: procexectest.FakeRunner{New: func(args []string) procexec.Cmd {
+		gotArgs = args
+		return &procexectest.FakeCmd{Stdout: `{"id":"UC1","title":"One"}`, WaitErr: exit}
+	}}}
+	got, err := c.SubscribedChannels(context.Background())
+	if err != nil || len(got) != 1 {
+		t.Fatalf("clean exit: got %v, %v; want one channel", got, err)
+	}
+	if !strings.Contains(strings.Join(gotArgs, " "), "youtube:raise_incomplete_data") {
+		t.Errorf("args %v don't make yt-dlp fail on incomplete data", gotArgs)
+	}
+	exit = errors.New("exit status 1")
+	if got, err := c.SubscribedChannels(context.Background()); err == nil {
+		t.Fatalf("failed exit: got %v and no error", got)
+	}
+}
