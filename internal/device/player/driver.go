@@ -21,7 +21,7 @@ type Driver interface {
 // downloads — all of which already pass cookies — kept working.
 //
 // A cookie file takes precedence over a browser jar, mirroring the precedence in
-// youtube.cookieArgs so both paths authenticate as the same user.
+// config.DaemonConfig.CookieArgs so both paths authenticate as the same user.
 type CookieSource struct {
 	File    string // explicit Netscape cookie file
 	Browser string // browser cookie jar spec, e.g. "vivaldi+gnomekeyring"

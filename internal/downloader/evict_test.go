@@ -48,7 +48,7 @@ func TestClearDismissesEveryQueuedItem(t *testing.T) {
 		d.semaphore <- struct{}{}
 	}
 	for _, id := range []string{"v1", "v2", "v3"} {
-		d.Start(domain.Video{ID: id, URL: "http://x/" + id}, TypeVideo)
+		mustStart(t, d, domain.Video{ID: id, URL: "http://x/" + id}, TypeVideo)
 	}
 	if got := len(d.Items()); got != 3 {
 		t.Fatalf("queued %d items, want 3", got)
@@ -73,7 +73,7 @@ func TestCompletedItemAutoEvicts(t *testing.T) {
 	ctx := t.Context()
 	ch := d.Subscribe(ctx)
 
-	d.Start(domain.Video{ID: "done1", Title: "T", Channel: "C", URL: "http://x/done1"}, TypeVideo)
+	mustStart(t, d, domain.Video{ID: "done1", Title: "T", Channel: "C", URL: "http://x/done1"}, TypeVideo)
 	waitEvent(t, ch, EventComplete)
 
 	waitUntilGone(t, d, "done1")
@@ -91,7 +91,7 @@ func TestFailedItemNotEvicted(t *testing.T) {
 	ctx := t.Context()
 	ch := d.Subscribe(ctx)
 
-	d.Start(domain.Video{ID: "fail1", URL: "http://x/fail1"}, TypeVideo)
+	mustStart(t, d, domain.Video{ID: "fail1", URL: "http://x/fail1"}, TypeVideo)
 	waitEvent(t, ch, EventError)
 
 	// Wait well past the eviction window; the failed item must survive.

@@ -147,7 +147,7 @@ func TestMpvCookiesNotCommaJoined(t *testing.T) {
 }
 
 // TestCookieSourceOption pins the precedence CookieSource shares with
-// youtube.cookieArgs, so playback authenticates as the same user as every other
+// config.DaemonConfig.CookieArgs, so playback authenticates as the same user as every other
 // yt-dlp call.
 func TestCookieSourceOption(t *testing.T) {
 	cases := []struct {

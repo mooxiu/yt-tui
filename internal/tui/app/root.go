@@ -480,6 +480,13 @@ func (r Root) handleBroadcast(msg tea.Msg) (Root, tea.Cmd) {
 }
 
 func (r Root) View() tea.View {
+	if r.width == 0 {
+		// The size isn't known yet. Without one a table renders all of its rows, which
+		// takes seconds for a full feed, all for a frame nobody gets to see.
+		v := tea.NewView("")
+		v.AltScreen = true
+		return v
+	}
 	tabBar := r.tabBar.Render()
 	status := r.statusBar.Render()
 	contentH := r.height - lipgloss.Height(tabBar) - lipgloss.Height(status)
@@ -822,7 +829,7 @@ func (r Root) handleNavigateToPanel(m tuipkg.NavigateToPanelMsg) (Root, tea.Cmd)
 }
 
 // applyNavigate activates the panel at index i, syncs the tab bar + status
-// hints, and drives the Search tab's prefill/focus behavior.
+// hints, and has the Search tab run query when there is one.
 func (r Root) applyNavigate(i int, query string) (Root, tea.Cmd) {
 	if !r.router.valid(i) {
 		return r, nil
@@ -832,12 +839,8 @@ func (r Root) applyNavigate(i int, query string) (Root, tea.Cmd) {
 	r.statusBar = r.statusBar.WithHints(r.tabHints())
 	var refreshCmd tea.Cmd
 	r, refreshCmd = r.refreshOnOpen()
-	if r.activeTab().ID() == tuipkg.TabSearch {
-		if query != "" {
-			q := query
-			return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchActivateMsg{Query: q} })
-		}
-		return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchFocusInputMsg{} })
+	if query != "" && r.activeTab().ID() == tuipkg.TabSearch {
+		return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchActivateMsg{Query: query} })
 	}
 	return r, refreshCmd
 }
@@ -1006,12 +1009,7 @@ func (r Root) cycleTab(dir int) (Root, tea.Cmd) {
 	r.router.setActive(r.router.wrapIndex(dir))
 	r.tabBar = r.tabBar.WithActive(r.router.activeIdx)
 	r.statusBar = r.statusBar.WithHints(r.tabHints())
-	var refreshCmd tea.Cmd
-	r, refreshCmd = r.refreshOnOpen()
-	if r.activeTab().ID() == tuipkg.TabSearch {
-		return r, tea.Batch(refreshCmd, func() tea.Msg { return tuipkg.SearchFocusInputMsg{} })
-	}
-	return r, refreshCmd
+	return r.refreshOnOpen()
 }
 
 // refreshOnOpen nudges the just-activated tab to reload its DB-backed data

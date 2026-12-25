@@ -51,7 +51,7 @@ func (c *Client) FetchTranscript(ctx context.Context, videoURL, langs, outTempla
 		"--no-playlist", "--no-warnings", "--quiet",
 		"-o", outTemplate,
 	)
-	args = append(args, cookieArgs(c.cfg)...)
+	args = append(args, c.cfg.CookieArgs()...)
 	args = append(args, videoURL)
 	if _, err := runYtdlpOutputWithRetry(ctx, c.runner, "transcript", args); err != nil {
 		return fmt.Errorf("FetchTranscript: %w", err)
@@ -306,7 +306,7 @@ type ytdlpDetailEntry struct {
 // VideoDetails fetches detailed info for a single video URL.
 func (c *Client) VideoDetails(ctx context.Context, videoURL string) (domain.VideoDetails, error) {
 	args := []string{"--dump-json", "--no-warnings", "--quiet"}
-	args = append(args, cookieArgs(c.cfg)...)
+	args = append(args, c.cfg.CookieArgs()...)
 	args = append(args, videoURL)
 
 	out, err := runYtdlpOutputWithRetry(ctx, c.runner, "detail", args)
@@ -335,7 +335,7 @@ func (c *Client) VideoDetailsWithTranscript(ctx context.Context, videoURL, langs
 	if sbCats != "" {
 		args = append(args, "--sponsorblock-mark", sbCats)
 	}
-	args = append(args, cookieArgs(c.cfg)...)
+	args = append(args, c.cfg.CookieArgs()...)
 	args = append(args, videoURL)
 
 	out, err := runYtdlpOutputWithRetry(ctx, c.runner, "detail", args)

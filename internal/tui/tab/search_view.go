@@ -60,7 +60,7 @@ func (t Search) viewResults(prompt string, remaining int) string {
 		if t.lastQuery != "" {
 			hint = "No results for: " + t.lastQuery
 		} else {
-			hint = "Type to search YouTube  (" + t.keys.Filter.Help().Key + " to focus)"
+			hint = "Press " + t.keys.Filter.Help().Key + " or enter to search YouTube"
 		}
 		return lipgloss.JoinVertical(lipgloss.Left, prompt, styles.Dim.PaddingLeft(1).Render(hint))
 	}
@@ -112,7 +112,7 @@ func (t Search) viewRecentSearches(height int) string {
 	nameW := max(t.width-render.ColNum-1-2, 10)
 
 	rows := make([]string, 0, end-start+2)
-	rows = append(rows, styles.Dim.PaddingLeft(render.ColNum+3).Render("Recent searches"))
+	rows = append(rows, styles.Dim.PaddingLeft(render.ColNum+3).Render("Recent searches  ("+t.keys.Filter.Help().Key+" to type)"))
 	for i := start; i < end; i++ {
 		q := t.recent.queries[i]
 		numStyle := styles.RowNum

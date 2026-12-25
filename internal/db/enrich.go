@@ -8,20 +8,6 @@ import (
 	"github.com/EugeneShtoka/yt-tui/internal/domain"
 )
 
-// newestSubscribedCTE ranks every subscribed-channel video newest-first within
-// its channel. Shared by the eligibility helpers so the "newest N per channel"
-// rule is defined in exactly one place. Ordering ties break by id so the set is
-// deterministic even though enriched/approximate upload_dates collide heavily.
-const newestSubscribedCTE = `
-	SELECT v.id AS id, ROW_NUMBER() OVER (
-		PARTITION BY cv.channel_id ORDER BY v.upload_date DESC, v.id
-	) AS rn
-	FROM channel_videos cv
-	JOIN subscribed_channels sc
-		ON sc.channel_id = cv.channel_id AND sc.subscription_state != 'none'
-	JOIN videos v ON v.id = cv.video_id
-`
-
 // ThumbnailEligible reports whether a video qualifies for a locally-cached
 // thumbnail: it is in the recommended feed, or among the newest perChannel
 // videos of a subscribed channel. This is the predicate the lazy path uses to
@@ -35,11 +21,15 @@ func (d *DB) ThumbnailEligible(ctx context.Context, videoID string, perChannel i
 		SELECT
 			EXISTS(SELECT 1 FROM feed_cache WHERE feed='recommended' AND video_id=?)
 			OR EXISTS(
-				SELECT 1 FROM (`+newestSubscribedCTE+`
-					WHERE cv.channel_id IN (SELECT channel_id FROM channel_videos WHERE video_id=?)
-				) WHERE id=? AND rn<=?
+				SELECT 1 FROM channel_videos cv
+				JOIN subscribed_channels sc
+					ON sc.channel_id = cv.channel_id AND sc.subscription_state != 'none'
+				WHERE cv.video_id=? AND cv.video_id IN (
+					SELECT n.video_id FROM channel_videos n WHERE n.channel_id = cv.channel_id
+					ORDER BY n.upload_date DESC, n.video_id DESC LIMIT ?
+				)
 			)
-	`, videoID, videoID, videoID, perChannel).Scan(&eligible)
+	`, videoID, videoID, perChannel).Scan(&eligible)
 	if err != nil {
 		return false, fmt.Errorf("ThumbnailEligible: %w", err)
 	}
@@ -57,7 +47,12 @@ func (d *DB) ThumbnailEligibleIDs(ctx context.Context, perChannel int) (map[stri
 	ids, err := queryMap(ctx, d.sql, `
 		SELECT video_id FROM feed_cache WHERE feed='recommended'
 		UNION
-		SELECT id FROM (`+newestSubscribedCTE+`) WHERE rn<=?
+		SELECT cv.video_id FROM subscribed_channels sc
+		JOIN channel_videos cv ON cv.rowid IN (
+			SELECT n.rowid FROM channel_videos n WHERE n.channel_id = sc.channel_id
+			ORDER BY n.upload_date DESC, n.video_id DESC LIMIT ?
+		)
+		WHERE sc.subscription_state != 'none'
 	`, func(rows *sql.Rows) (string, bool, error) {
 		var id string
 		err := rows.Scan(&id)

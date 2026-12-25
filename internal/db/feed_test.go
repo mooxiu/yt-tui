@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/EugeneShtoka/yt-tui/internal/domain"
 )
@@ -279,5 +281,39 @@ func TestPruneRecommendedFeedOrphanSweep(t *testing.T) {
 	}
 	if count != 1 {
 		t.Error("orphan sweep: video still referenced by channel_videos should survive")
+	}
+}
+
+// Watching a video found by search, hiding it or leaving it half-way is all the
+// library has to remember it by; the cleanup of old videos must not erase that.
+func TestPruneKeepsVideosTheUserTouched(t *testing.T) {
+	d := newTestDB(t)
+	ctx := context.Background()
+	old := time.Now().AddDate(0, 0, -30).Format("20060102")
+	for _, id := range []string{"watched", "paused", "hidden", "untouched"} {
+		if err := d.UpsertVideo(ctx, id, "title of "+id, "C", "ch", 100, 5, old, "u"); err != nil {
+			t.Fatalf("UpsertVideo: %v", err)
+		}
+	}
+	for _, err := range []error{
+		d.AddHistory(ctx, "watched", "streamVideo", ""),
+		d.SaveVideoPosition(ctx, "paused", 5000),
+		d.HideRecVideo(ctx, "hidden"),
+		d.pruneRecommendedFeed(7),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	left, err := queryList(ctx, d.sql, `SELECT id FROM videos ORDER BY id`, scanString)
+	if err != nil || !slices.Equal(left, []string{"hidden", "paused", "watched"}) {
+		t.Errorf("videos left = %v (err %v), want all but the untouched one", left, err)
+	}
+	hist, err := d.HistoryVideos(ctx, 10)
+	if err != nil || len(hist) != 1 || hist[0].Title != "title of watched" {
+		t.Errorf("history = %+v (err %v), want the watched video with its title", hist, err)
+	}
+	if pos, err := d.AllVideoPositions(ctx); err != nil || pos["paused"] != 5000 {
+		t.Errorf("positions = %v (err %v), want the paused video's", pos, err)
 	}
 }

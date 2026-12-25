@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/EugeneShtoka/yt-tui/internal/text"
@@ -16,6 +17,7 @@ import (
 type DB struct {
 	sql    *sql.DB
 	latest latestCache
+	videos channelVideosCache
 }
 
 // withTx runs fn inside a transaction, centralizing the BeginTx → defer Rollback
@@ -59,7 +61,10 @@ func New(dataDir string, stripEmojis bool, recommendedMaxAgeDays int) (*DB, erro
 	}
 	// Single connection serializes all writes; prevents SQLITE_BUSY from concurrent goroutines.
 	sqlDB.SetMaxOpenConns(1)
-	if _, err := sqlDB.ExecContext(context.Background(), `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
+	// synchronous=NORMAL is as safe as FULL against corruption in WAL mode, without
+	// waiting for the disk on every commit. The page cache stays at its default of
+	// 2 MB: the system caches the file as well, so a larger one only took memory.
+	if _, err := sqlDB.ExecContext(context.Background(), `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;`); err != nil {
 		return nil, fmt.Errorf("New pragma: %w", err)
 	}
 	d := &DB{sql: sqlDB}
@@ -69,10 +74,8 @@ func New(dataDir string, stripEmojis bool, recommendedMaxAgeDays int) (*DB, erro
 	if err := d.checkAndClearCacheIfChanged(); err != nil {
 		return nil, err
 	}
-	if stripEmojis {
-		if err := d.cleanEmojiTitles(); err != nil {
-			return nil, err
-		}
+	if err := d.cleanNewEmojiTitles(stripEmojis); err != nil {
+		return nil, err
 	}
 	if err := d.deleteMemberVideos(); err != nil {
 		return nil, err
@@ -137,23 +140,74 @@ func (d *DB) checkAndClearCacheIfChanged() error {
 	return nil
 }
 
-func (d *DB) cleanEmojiTitles() error {
+// getMeta returns the value stored under key, "" when there is none.
+func (d *DB) getMeta(ctx context.Context, key string) (string, error) {
+	var v string
+	err := d.sql.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, key).Scan(&v)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("getMeta %s: %w", key, err)
+	}
+	return v, nil
+}
+
+func (d *DB) setMeta(ctx context.Context, key, value string) error {
+	if _, err := d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, key, value); err != nil {
+		return fmt.Errorf("setMeta %s: %w", key, err)
+	}
+	return nil
+}
+
+// cleanNewEmojiTitles strips emojis from the videos added since the last start that
+// did. While the option is on, titles are stripped before they are saved, so what is
+// left to find is what came in without it; going through a large library on every
+// start for that held up the first screen by a second. Turning the option off forgets
+// the progress, as unstripped titles come in from then on.
+func (d *DB) cleanNewEmojiTitles(enabled bool) error {
+	const key = "emoji_cleaned_rowid"
 	ctx := context.Background()
-	type tableCol struct{ table, idCol, titleCol string }
+	if !enabled {
+		return d.setMeta(ctx, key, "")
+	}
+	stored, err := d.getMeta(ctx, key)
+	if err != nil {
+		return err
+	}
+	done, _ := strconv.ParseInt(stored, 10, 64) // "" = nothing cleaned yet
+	var last int64
+	if err := d.sql.QueryRowContext(ctx, `SELECT COALESCE(MAX(rowid),0) FROM videos`).Scan(&last); err != nil {
+		return fmt.Errorf("cleanNewEmojiTitles: %w", err)
+	}
+	if err := d.cleanEmojiTitles(done); err != nil {
+		return err
+	}
+	if last == done {
+		return nil
+	}
+	return d.setMeta(ctx, key, strconv.FormatInt(last, 10))
+}
+
+// cleanEmojiTitles strips emojis from the names and titles stored, of videos only
+// those with a rowid above afterVideo.
+func (d *DB) cleanEmojiTitles(afterVideo int64) error {
+	ctx := context.Background()
+	type tableCol struct {
+		table, idCol, titleCol string
+		after                  int64
+	}
 	targets := []tableCol{
-		{"videos", "id", "title"},
-		{"videos", "id", "channel"}, // denormalized channel name shown per video
-		{"collections", "id", "name"},
-		{"subscribed_channels", "channel_id", "name"}, // channel names in Channels/Tags
+		{"videos", "id", "title", afterVideo},
+		{"videos", "id", "channel", afterVideo}, // denormalized channel name shown per video
+		{"collections", "id", "name", 0},
+		{"subscribed_channels", "channel_id", "name", 0}, // channel names in Channels/Tags
 	}
 	for _, t := range targets {
 		// COALESCE so a nullable text column (e.g. videos.channel) scans as "".
 		type row struct{ id, title string }
-		all, err := queryList(ctx, d.sql, "SELECT "+t.idCol+", COALESCE("+t.titleCol+",'') FROM "+t.table,
+		all, err := queryList(ctx, d.sql, "SELECT "+t.idCol+", COALESCE("+t.titleCol+",'') FROM "+t.table+" WHERE rowid > ?",
 			func(rows *sql.Rows) (row, error) {
 				var r row
 				return r, rows.Scan(&r.id, &r.title)
-			})
+			}, t.after)
 		if err != nil {
 			return fmt.Errorf("cleanEmojiTitles query %s: %w", t.table, err)
 		}

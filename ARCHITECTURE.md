@@ -232,7 +232,15 @@ from "fetched, empty").
 A thin wrapper over a single SQLite file (`DataDir/yt-tui.db`) using
 `modernc.org/sqlite` (pure Go, no CGo). The connection is opened with
 `SetMaxOpenConns(1)` so all access serialises through one connection, plus
-`PRAGMA journal_mode=WAL`, `busy_timeout=5000`, and `foreign_keys=ON`.
+`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`,
+and `foreign_keys=ON`. The page cache stays at SQLite's default: a larger one
+showed up in the process's memory, but not in the timings.
+
+One connection means a slow query holds up everything else, and startup
+maintenance runs before the first frame, so neither may walk a whole library
+(hundreds of thousands of videos). `channel_videos.upload_date` is a copy of the
+video's date, kept by triggers, that makes "the newest videos of a channel" an
+index lookup; query by it rather than joining `videos` to sort.
 
 The schema is managed by **versioned migrations**. `internal/db/migrations/`
 holds `NNNN_description.sql` files whose numeric prefix is the target schema
@@ -257,7 +265,7 @@ next `NNNN_*.sql` file rather than recreating the database. (`DB.SchemaVersion`
 reads the stamp back; the `meta` table separately holds a `video_details_cache`
 column fingerprint that auto-clears that cache when its columns change.) Startup
 maintenance also reconciles downloads against files on disk and prunes stale
-rows.
+rows, except those of videos the user watched, hid or left half-way.
 
 | Table | Purpose |
 | --- | --- |
@@ -297,7 +305,7 @@ XDG-compliant TOML config, split into two concern groups on one `Config`:
 a stable `Name`, a `Type`, and optional `Mode`/`Sort`) defines which tabs exist
 and in what order; `Keybindings.TabKeys` maps hotkeys to panel names; and
 `Columns map[string][]string` selects and orders columns per panel (empty = the
-panel's full default set). This is what lets a user run, say, two Feed panels
+panel's default set). This is what lets a user run, say, two Feed panels
 with different modes and columns.
 
 **Keybindings** are stored as strings, comma-separated for multiple keys per
@@ -419,9 +427,10 @@ the full set when the config is empty or yields nothing.
 
 Sort-capable tabs embed `sortState`, which tracks the current mode, whether the
 sort chord is armed, and — per Phase 22 — an `enabled map[int]bool` of which
-sort modes are reachable given the *visible* columns. A sort key is only honored
-when at least one of the columns that expose it is present, so a panel that
-hides the views column also can't sort by views. The chord arms on the trigger
+sort modes are reachable given the panel's columns. A sort key is only honored
+when at least one of the columns that expose it is present, so a panel whose
+config leaves out the views column also can't sort by views. Columns a panel type
+merely hides by default (`panelColumns`) keep their sort. The chord arms on the trigger
 key and resolves on the next keystroke.
 
 ### Command palette (`internal/tui/command`)

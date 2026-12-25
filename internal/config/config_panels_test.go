@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -34,8 +35,9 @@ func TestDefaultConfigPanelsAndTabKeys(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Keybindings.TabKeys, defaultTabKeys()) {
 		t.Errorf("defaultConfig TabKeys = %v, want defaultTabKeys()", cfg.Keybindings.TabKeys)
 	}
-	// Every default tab-key value must name a default panel (no dangling refs).
-	names := map[string]bool{}
+	// Every default tab-key value must name a default panel (no dangling refs), or
+	// the tags panel, whose hotkey waits for the user to add it.
+	names := map[string]bool{"tags": true}
 	for _, p := range DefaultPanels {
 		names[p.Name] = true
 	}
@@ -48,9 +50,15 @@ func TestDefaultConfigPanelsAndTabKeys(t *testing.T) {
 
 func TestFillDefaultsSeedsTabKeysWhenAbsent(t *testing.T) {
 	// A config that predates the panel migration has no [keybindings.tab_keys]
-	// table; fillDefaults must seed the built-in hotkeys rather than leave nil.
+	// table; fillDefaults must seed the built-in hotkeys rather than leave nil. The
+	// one of the tags panel goes again, silently, as there is no such panel.
 	cfg := loadFromTOML(t, "player = \"mpv\"\n")
-	if !reflect.DeepEqual(cfg.Keybindings.TabKeys, defaultTabKeys()) {
+	want := defaultTabKeys()
+	delete(want, "t")
+	if len(cfg.Issues) != 0 {
+		t.Errorf("issues = %v, want none", cfg.Issues)
+	}
+	if !reflect.DeepEqual(cfg.Keybindings.TabKeys, want) {
 		t.Errorf("absent tab_keys not seeded: got %v", cfg.Keybindings.TabKeys)
 	}
 	if len(cfg.Panels) == 0 {
@@ -211,5 +219,50 @@ func TestPanelsRoundTripTOML(t *testing.T) {
 	}
 	if got.Keybindings.TabKeys["f"] != "feed" {
 		t.Errorf("tab_keys did not round-trip: got %v", got.Keybindings.TabKeys)
+	}
+}
+
+// panelsTOML spells out panels the way a saved config does, named after their type.
+func panelsTOML(types ...string) string {
+	var sb strings.Builder
+	for _, typ := range types {
+		sb.WriteString("[[panels]]\nname = \"" + typ + "\"\ntype = \"" + typ + "\"\n")
+		if typ == "feed" {
+			sb.WriteString("mode = \"mixed\"\nsort = \"views\"\n")
+		}
+	}
+	return sb.String()
+}
+
+// A config still on the first built-in layout moves to the current one, once; any
+// layout the user made is left as it is.
+func TestUpgradeDefaultPanels(t *testing.T) {
+	var current []string
+	for _, p := range DefaultPanels {
+		current = append(current, p.Type)
+	}
+	custom := []string{"feed", "tags", "playlists", "search"}
+	for _, tc := range []struct {
+		name, toml string
+		want       []string
+	}{
+		{"old default", panelsTOML(firstDefaultPanels...), current},
+		{"old default, gone back to", "layout_version = 1\n" + panelsTOML(firstDefaultPanels...), firstDefaultPanels},
+		{"customized", panelsTOML(custom...), custom},
+	} {
+		cfg := loadFromTOML(t, tc.toml)
+		var got []string
+		for _, p := range cfg.Panels {
+			got = append(got, p.Type)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: panels = %v, want %v", tc.name, got, tc.want)
+		}
+		if feed := cfg.Panels[0]; feed.Mode != "mixed" || feed.Sort != "views" {
+			t.Errorf("%s: feed panel = %+v, want its mode and sort kept", tc.name, feed)
+		}
+		if cfg.LayoutVersion != layoutVersion || len(cfg.Issues) != 0 {
+			t.Errorf("%s: layout version %d, issues %v; want %d and none", tc.name, cfg.LayoutVersion, cfg.Issues, layoutVersion)
+		}
 	}
 }

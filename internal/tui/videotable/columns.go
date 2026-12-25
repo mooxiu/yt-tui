@@ -127,8 +127,8 @@ func ChannelCol[T HasChannelInfo]() ColumnDef[T] {
 func DurationCol[T HasDuration]() ColumnDef[T] {
 	w := render.ColDuration
 	return ColumnDef[T]{
-		Col:  etable.NewColumn(KeyDuration, calign("Duration", w), w),
-		Cell: func(item T, _ int) any { return fmt.Sprintf("%*s", w, render.Duration(item.GetDurationSecs())) },
+		Col:  etable.NewColumn(KeyDuration, calign("Duration", w+1), w+1),
+		Cell: func(item T, _ int) any { return fmt.Sprintf("%*s ", w, render.Duration(item.GetDurationSecs())) },
 	}
 }
 

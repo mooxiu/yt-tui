@@ -11,10 +11,10 @@ import (
 )
 
 // latestCache memoizes GetChannelLatestAll. Deriving every channel's newest video
-// ranks the whole channel_videos table — seconds on a large library — while the
-// Channels tab asks for it on every poll tick, over the one connection everything
-// else waits for. Temporary triggers record which channels were touched since the
-// last read, so only those are derived again, whichever code path changed them.
+// walks the whole channel_videos table, while the Channels tab asks for it on every
+// poll tick, over the one connection everything else waits for. Temporary triggers
+// record which channels were touched since the last read, so only those are derived
+// again, whichever code path changed them.
 type latestCache struct {
 	mu        sync.Mutex
 	byChannel map[string]domain.Video // nil until first derived
@@ -98,19 +98,15 @@ func (d *DB) GetChannelLatestAll(ctx context.Context) (map[string]domain.Video, 
 
 func deriveLatestAll(ctx context.Context, tx *sql.Tx) (map[string]domain.Video, error) {
 	return queryMap(ctx, tx, `
-		WITH ranked AS (
-			SELECT cv.channel_id AS ch_id, v.id, v.title, v.channel, v.channel_id,
-			       v.duration, v.view_count, v.upload_date, v.url,
-			       ROW_NUMBER() OVER (
-			           PARTITION BY cv.channel_id ORDER BY v.upload_date DESC, v.id DESC
-			       ) AS rn
-			FROM channel_videos cv
-			JOIN videos v ON v.id = cv.video_id
+		SELECT c.channel_id, v.id, v.title, COALESCE(v.channel,''), COALESCE(v.channel_id,''),
+		       COALESCE(v.duration,0), COALESCE(v.view_count,0),
+		       COALESCE(v.upload_date,''), COALESCE(v.url,'')
+		FROM (SELECT DISTINCT channel_id FROM channel_videos) c
+		JOIN videos v ON v.id = (
+			SELECT cv.video_id FROM channel_videos cv
+			WHERE cv.channel_id = c.channel_id
+			ORDER BY cv.upload_date DESC, cv.video_id DESC LIMIT 1
 		)
-		SELECT ch_id, id, title, COALESCE(channel,''), COALESCE(channel_id,''),
-		       COALESCE(duration,0), COALESCE(view_count,0),
-		       COALESCE(upload_date,''), COALESCE(url,'')
-		FROM ranked WHERE rn = 1
 	`, func(rows *sql.Rows) (string, domain.Video, error) {
 		var chID string
 		v, err := scanVideo(rows, &chID)
@@ -133,7 +129,7 @@ func rederiveLatest(ctx context.Context, tx *sql.Tx, cached map[string]domain.Vi
 			FROM channel_videos cv
 			JOIN videos v ON v.id = cv.video_id
 			WHERE cv.channel_id = ?
-			ORDER BY v.upload_date DESC, v.id DESC LIMIT 1
+			ORDER BY cv.upload_date DESC, cv.video_id DESC LIMIT 1
 		`, scanVideoRow, chID)
 		if err != nil {
 			return nil, err

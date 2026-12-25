@@ -243,14 +243,16 @@ Press `t`, then the tab's key (the status bar lists them). `t` + a digit
 | --- | --- | --- | --- | --- |
 | `f` | Feed | | `d` | Downloading |
 | `c` | Channels | | `l` | Local |
-| `t` | Tags | | `h` | History |
+| `s` | Search | | `h` | History |
 | `p` | Playlists | | `a` | Activity |
-| `S` | Search | | | |
+
+The **Tags** tab is not shown by default; see
+[Panels & columns](#panels--columns) for adding it.
 
 ### Sorting — chord `s` + key
 
-Press `s`, then a sort key. Only sorts backed by a **visible column** in the
-current panel are offered.
+Press `s`, then a sort key. Which ones work depends on the panel; leaving a
+column out of the panel's `[columns]` entry turns off sorting by it.
 
 | Key | Sort by | | Key | Sort by |
 | --- | --- | --- | --- | --- |
@@ -396,13 +398,13 @@ type = "feed"
 name = "channels"
 type = "channels"
 
-# … repeat for tags, playlists, search, downloading, local, history, activity
+# … repeat for search, downloading, local, history, activity, playlists (and tags)
 
 # Per-panel columns: filter + reorder a panel's list by column key.
-# Omit for the full default column set.
+# Omit for the default column set.
 [columns]
-feed  = ["num", "indicator", "title", "channel", "duration", "date"]
-local = ["num", "title", "channel", "size", "date"]
+feed  = ["num", "ind", "title", "ch", "dur", "count", "date"]
+local = ["num", "title", "ch", "size", "date"]
 
 [keybindings]
 # … see "Keybindings" below; comma-separate for multiple keys, e.g. play = "p,enter"
@@ -443,10 +445,19 @@ a stable `name` (referenced by tab hotkeys and `:tab`), a `type`
 can run several panels of the same type with different modes/columns. Remove a
 block to hide that tab; an empty/invalid list falls back to the default layout.
 
+The `tags` type is not part of the default layout. To add it, append a block with
+`name = "tags"` and `type = "tags"`, plus `t = "tags"` under
+`[keybindings.tab_keys]` for its hotkey.
+
 The `[columns]` table maps a panel `name` to an ordered list of column keys. A
 present list both **filters** (only listed columns show) and **reorders** (list
-order wins); omitting an entry shows the full default set. Unknown keys are
-reported at startup and ignored. Available columns depend on the panel type.
+order wins); omitting an entry shows the default set. Unknown keys are
+reported at startup and ignored. Available columns depend on the panel type:
+
+| Type | Default columns | Also available |
+| --- | --- | --- |
+| `feed` | `num`, `ind`, `title`, `ch`, `dur`, `date` | `watched`, `count` (views) |
+| `channels` | `num`, `ind`, `chname`, `title`, `dur`, `date` | `chstate`, `chtags`, `chsubs`, `watched`, `chviews` |
 
 #### `hint_mode`
 

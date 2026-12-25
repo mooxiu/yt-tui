@@ -32,6 +32,7 @@ func TestSearchCacheReusesResultsAcrossEntryPoints(t *testing.T) {
 		return []domain.Channel{{ID: query}}, []domain.Video{{ID: query}}, nil
 	}
 	s := NewSearch(t.Context(), backend, testKeys(), false)
+	s.input.Focus()
 	s.input.SetValue(" cats ")
 	m, cmd := s.routeKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	s = asSearch(t, m)

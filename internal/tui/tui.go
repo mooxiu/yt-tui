@@ -198,10 +198,6 @@ type BlockChannelResultMsg struct {
 // Root dispatches this when NavigateMsg.Query is non-empty.
 type SearchActivateMsg struct{ Query string }
 
-// SearchFocusInputMsg tells the Search tab to focus its text input.
-// Root dispatches this when navigating to Search with no pre-filled query.
-type SearchFocusInputMsg struct{}
-
 // HistoryChangedMsg tells the History tab to reload its entries.
 // Emitted after a search or any event that adds a history record.
 type HistoryChangedMsg struct{}
