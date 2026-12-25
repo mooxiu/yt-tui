@@ -25,6 +25,7 @@ type fakeBackend struct {
 	channelLatestN      func(context.Context, string, string, int) ([]domain.Video, error)
 	cachedChannelVideos func(context.Context, string) ([]domain.Video, error)
 	subscribedChannels  func(context.Context) ([]domain.Channel, error)
+	syncSubscriptions   func(context.Context) ([]domain.Channel, error)
 	deletePlaylist      func(context.Context, string) error
 	deleteYTPlaylist    func(context.Context, string) error
 	localPlaylistVideos func(context.Context, string) ([]domain.Video, error)
@@ -156,4 +157,11 @@ func (f *fakeBackend) GetSubscribedChannels(ctx context.Context) ([]domain.Chann
 		return f.subscribedChannels(ctx)
 	}
 	return f.NopBackend.GetSubscribedChannels(ctx)
+}
+
+func (f *fakeBackend) SubscribedChannels(ctx context.Context) ([]domain.Channel, error) {
+	if f.syncSubscriptions != nil {
+		return f.syncSubscriptions(ctx)
+	}
+	return f.NopBackend.SubscribedChannels(ctx)
 }

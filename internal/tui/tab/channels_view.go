@@ -12,6 +12,13 @@ func (t Channels) View() tea.View {
 	if t.loading {
 		headerText += "  " + styles.Dim.Render(t.spinnerFrame+" loading…")
 	}
+	if t.refresh.active() {
+		text := t.spinnerFrame + " " + t.refresh.label()
+		if !t.inDetail() {
+			text += " (" + t.keys.Escape.Help().Key + " to stop)"
+		}
+		headerText += "  " + styles.Dim.Render(text)
+	}
 	header := styles.SectionTitle.Render(headerText)
 	headerH := lipgloss.Height(header)
 	contentH := t.height - headerH

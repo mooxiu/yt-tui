@@ -286,8 +286,9 @@ current panel are offered.
 | `T` | Tag the channel |
 | `m` | Toggle the panel's source mode (e.g. All videos ↔ Channels) |
 | `M` | Open the panel view/mode picker |
-| `r` | Refresh current tab |
-| `R` | Force full re-fetch of all subscribed channels |
+| `r` | In the channel list: sync subscriptions from YouTube and fetch each subscribed channel's latest videos. In a channel: fetch its latest videos |
+| `R` | Same, but re-fetch every video (slow with many channels) |
+| `Esc` | Stop a running channel-list refresh |
 
 ### Detail & transcript overlay
 
